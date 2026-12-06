@@ -1,0 +1,28 @@
+<resources>
+    <string name="app_name">Ultron AI</string>
+    <string name="nav_core">Core</string>
+    <string name="nav_protocols">Protocols</string>
+    <string name="nav_sentry">Sentry</string>
+    <string name="core_subtitle">AUTONOMOUS NEURAL INTERFACE</string>
+    <string name="core_listening">LISTENING FOR COMMAND…</string>
+    <string name="core_processing">SYNTHESIZING RESPONSE…</string>
+    <string name="core_ready">NEURAL LINK ONLINE</string>
+    <string name="core_input_hint">Ask Ultron…</string>
+    <string name="core_send_desc">Send command</string>
+    <string name="core_mic_desc">Voice command</string>
+    <string name="core_attach_desc">Attach image for vision analysis</string>
+    <string name="core_tts_on_desc">Voice playback enabled</string>
+    <string name="core_tts_off_desc">Voice playback muted</string>
+    <string name="core_clear_desc">Reset session</string>
+    <string name="protocols_title">Workspace Matrix</string>
+    <string name="protocols_subtitle">MOOD ORCHESTRATION &amp; AUTOMATED ROUTINES</string>
+    <string name="protocols_builder_title">Synthesize Custom Protocol</string>
+    <string name="protocols_builder_hint">Describe a routine (e.g., Night Focus Lock)</string>
+    <string name="protocols_generate_btn">Generate Protocol</string>
+    <string name="sentry_title">Security Sentry</string>
+    <string name="sentry_subtitle">LIVE DEVICE TELEMETRY &amp; DIAGNOSTICS</string>
+    <string name="sentry_audit_btn">Run AI Security Audit</string>
+    <string name="sentry_refresh_desc">Refresh telemetry</string>
+    <string name="accessibility_service_label">Ultron App Control</string>
+    <string name="accessibility_service_description">Allows Ultron AI to navigate, scroll, tap buttons, read screens, and automate hands-free actions across apps at your command.</string>
+</resources>

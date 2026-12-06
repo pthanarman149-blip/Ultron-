@@ -1,0 +1,6 @@
+{
+  "name": "Ultron AI",
+  "description": "Voice-first autonomous AI companion with smart workspace orchestration, protocol routines, and live device telemetry.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,824 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ai.ProviderRouterClient
+import com.example.ai.UltronAiRepository
+import com.example.data.ApiKeyVault
+import com.example.data.UltronPreferencesRepository
+import com.example.model.AccentPalette
+import com.example.model.ApiProvider
+import com.example.model.AuditUiState
+import com.example.model.BackgroundStyle
+import com.example.model.CardLook
+import com.example.model.CentrepieceStyle
+import com.example.model.ChatMessage
+import com.example.model.DeviceActionProposal
+import com.example.model.DeviceActionType
+import com.example.model.DeviceTelemetry
+import com.example.model.FontLook
+import com.example.model.IntelligenceMode
+import com.example.model.PersonaStyle
+import com.example.model.ProtocolGenState
+import com.example.model.ProtocolRoutine
+import com.example.model.ThemePreset
+import com.example.model.UltronPreferences
+import com.example.model.WorkspaceMood
+import com.example.service.SentinelStatus
+import com.example.service.UltronAccessibilityService
+import com.example.service.UltronSentinelService
+import com.example.system.AndroidCommandDispatcher
+import com.example.system.DeviceTelemetryProvider
+import com.example.system.VoiceAssistantManager
+import com.example.system.VoiceState
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.content
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
+
+private const val TAG = "UltronViewModel"
+
+class UltronViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val apiKeyVault = ApiKeyVault(application)
+    private val aiRepository = UltronAiRepository(ProviderRouterClient(apiKeyVault))
+    private val prefsRepository = UltronPreferencesRepository(application)
+    private val telemetryProvider = DeviceTelemetryProvider(application)
+    private val commandDispatcher = AndroidCommandDispatcher(application)
+
+    private var handsFreeSessionActive = false
+    private var suppressNextAutoListen = false
+
+    private val voiceManager: VoiceAssistantManager = VoiceAssistantManager(
+        context = application,
+        onFinalTranscript = { transcript ->
+            sendCommand(transcript, fromVoice = true)
+        },
+        onTtsCompleted = {
+            if (handsFreeSessionActive &&
+                preferences.value.handsFreeContinuousEnabled &&
+                !suppressNextAutoListen
+            ) {
+                viewModelScope.launch {
+                    kotlinx.coroutines.delay(350L)
+                    if (handsFreeSessionActive && preferences.value.handsFreeContinuousEnabled) {
+                        voiceManager.startListening()
+                    }
+                }
+            }
+            suppressNextAutoListen = false
+        }
+    )
+
+    val preferences: StateFlow<UltronPreferences> = prefsRepository.preferencesFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = UltronPreferences()
+        )
+
+    val voiceState: StateFlow<VoiceState> = voiceManager.voiceState
+    val sentinelStatus: StateFlow<SentinelStatus> = UltronSentinelService.status
+    val accessibilityConnected: StateFlow<Boolean> = UltronAccessibilityService.isConnected
+    val connectedProviders: StateFlow<Set<ApiProvider>> = apiKeyVault.connectedProviders
+
+    private val _torchEnabled = MutableStateFlow(false)
+    val torchEnabled: StateFlow<Boolean> = _torchEnabled.asStateFlow()
+
+    private val _telemetry = MutableStateFlow(placeholderTelemetry())
+    val telemetry: StateFlow<DeviceTelemetry> = _telemetry.asStateFlow()
+
+    private val _messages = MutableStateFlow<List<ChatMessage>>(
+        listOf(
+            ChatMessage(
+                id = "welcome_ultron",
+                isUser = false,
+                text = "Online and at your service. Speak a command, open any app, adjust phone controls, or enable 24/7 Sentinel.",
+                timestampMs = System.currentTimeMillis()
+            )
+        )
+    )
+    val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
+
+    private val _isGenerating = MutableStateFlow(false)
+    val isGenerating: StateFlow<Boolean> = _isGenerating.asStateFlow()
+
+    private val _attachedImage = MutableStateFlow<Bitmap?>(null)
+    val attachedImage: StateFlow<Bitmap?> = _attachedImage.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private val _auditState = MutableStateFlow<AuditUiState>(AuditUiState.Idle)
+    val auditState: StateFlow<AuditUiState> = _auditState.asStateFlow()
+
+    private val _protocolGenState = MutableStateFlow<ProtocolGenState>(ProtocolGenState.Idle)
+    val protocolGenState: StateFlow<ProtocolGenState> = _protocolGenState.asStateFlow()
+
+    private val _protocols = MutableStateFlow(defaultProtocols())
+    val protocols: StateFlow<List<ProtocolRoutine>> = _protocols.asStateFlow()
+
+    private val conversationHistory = mutableListOf<Content>()
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            _telemetry.value = telemetryProvider.collectSnapshot(_torchEnabled.value)
+        }
+        viewModelScope.launch {
+            UltronSentinelService.backgroundTurns.collect { event ->
+                val userMsg = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    isUser = true,
+                    text = event.userPrompt,
+                    timestampMs = System.currentTimeMillis()
+                )
+                val replyMsg = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    isUser = false,
+                    text = event.assistantReply,
+                    timestampMs = System.currentTimeMillis()
+                )
+                _messages.value = _messages.value + userMsg + replyMsg
+            }
+        }
+    }
+
+    fun refreshTelemetry() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _telemetry.value = telemetryProvider.collectSnapshot(_torchEnabled.value)
+        }
+    }
+
+    private fun placeholderTelemetry(): DeviceTelemetry = DeviceTelemetry(
+        batteryPercent = 100,
+        isCharging = false,
+        chargeSource = "Checking",
+        batteryTempC = 30f,
+        batteryHealth = "Optimal",
+        ramAvailableMb = 2048L,
+        ramTotalMb = 4096L,
+        storageFreeGb = 16f,
+        storageTotalGb = 64f,
+        networkType = "Checking",
+        isMetered = false,
+        downstreamKbps = 0,
+        isDeviceSecure = true,
+        securityPatch = "Unknown",
+        androidVersion = "Android",
+        deviceModel = Build.MODEL ?: "Android",
+        torchSupported = false,
+        torchEnabled = false,
+        mediaVolumePercent = 50,
+        capturedAtMs = 0L
+    )
+
+    fun setMood(mood: WorkspaceMood) {
+        viewModelScope.launch {
+            prefsRepository.setActiveMood(mood)
+            _statusBanner.value = "Workspace aligned to ${mood.label}."
+        }
+    }
+
+    fun setPersona(style: PersonaStyle) {
+        viewModelScope.launch {
+            prefsRepository.setPersonaStyle(style)
+            _statusBanner.value = "Persona calibrated: ${style.label}."
+        }
+    }
+
+    fun setIntelligenceMode(mode: IntelligenceMode) {
+        viewModelScope.launch {
+            prefsRepository.setIntelligenceMode(mode)
+            _statusBanner.value = "Intelligence engine set to ${mode.label}."
+        }
+    }
+
+    fun setGujaratLocation(location: String) {
+        val clean = location.trim().ifBlank { "Ahmedabad" }
+        viewModelScope.launch {
+            prefsRepository.setGujaratLocation(clean)
+            _statusBanner.value = "Location set to $clean, Gujarat, India (IST)."
+        }
+    }
+
+    fun saveApiKeys(entries: Map<ApiProvider, String>) {
+        var updatedCount = 0
+        entries.forEach { (provider, raw) ->
+            if (raw.isNotBlank()) {
+                apiKeyVault.saveKeys(provider, raw)
+                updatedCount++
+            }
+        }
+        _statusBanner.value = if (updatedCount > 0) {
+            "Saved $updatedCount provider configuration(s) encrypted on device."
+        } else {
+            "API key preferences saved."
+        }
+    }
+
+    fun removeApiProvider(provider: ApiProvider) {
+        apiKeyVault.removeKeys(provider)
+        _statusBanner.value = "${provider.displayName} key removed."
+    }
+
+    fun getProviderKeyCount(provider: ApiProvider): Int {
+        return apiKeyVault.getKeyCount(provider)
+    }
+
+    fun toggleAutoSpeak() {
+        viewModelScope.launch {
+            val next = !preferences.value.autoSpeakEnabled
+            prefsRepository.setAutoSpeak(next)
+            if (!next) voiceManager.stopSpeaking()
+        }
+    }
+
+    fun setHandsFreeContinuous(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepository.setHandsFreeContinuous(enabled)
+            if (!enabled) handsFreeSessionActive = false
+            _statusBanner.value = if (enabled) {
+                "Hands-free continuous voice enabled."
+            } else {
+                "Hands-free continuous voice paused."
+            }
+        }
+    }
+
+    fun setDirectVoiceNoWakeWord(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepository.setDirectVoiceNoWake(enabled)
+            _statusBanner.value = if (enabled) {
+                "24/7 Direct Voice active (no wake word needed)."
+            } else {
+                "24/7 Wake word \"Hey Ultron\" required."
+            }
+        }
+    }
+
+    fun setSentinel24x7(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepository.setSentinel24x7(enabled)
+            val app = getApplication<Application>()
+            if (enabled) {
+                UltronSentinelService.start(app)
+                _statusBanner.value = "24/7 Neural Sentinel activated."
+            } else {
+                UltronSentinelService.stop(app)
+                _statusBanner.value = "24/7 Neural Sentinel stopped."
+            }
+        }
+    }
+
+    fun setWakeWordEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepository.setWakeWord(enabled)
+        }
+    }
+
+    fun setStartOnBootEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepository.setStartOnBoot(enabled)
+        }
+    }
+
+    fun openAccessibilitySettings() {
+        commandDispatcher.openAccessibilitySettings()
+    }
+
+    // Appearance Studio Mutations
+    fun applyThemePreset(preset: ThemePreset) {
+        viewModelScope.launch {
+            prefsRepository.updateAppearance { cfg ->
+                val accent = when (preset) {
+                    ThemePreset.MODERN -> AccentPalette.CYAN
+                    ThemePreset.ULTRON -> AccentPalette.CRIMSON
+                    ThemePreset.IRON_MAN -> AccentPalette.GOLD
+                }
+                val centrepiece = when (preset) {
+                    ThemePreset.MODERN -> CentrepieceStyle.PARTICLE_ORB
+                    ThemePreset.ULTRON, ThemePreset.IRON_MAN -> CentrepieceStyle.ARC_REACTOR
+                }
+                cfg.copy(themePreset = preset, accent = accent, centrepiece = centrepiece)
+            }
+        }
+    }
+
+    fun setAccentPalette(accent: AccentPalette) {
+        viewModelScope.launch { prefsRepository.updateAppearance { it.copy(accent = accent) } }
+    }
+
+    fun setFontLook(look: FontLook) {
+        viewModelScope.launch { prefsRepository.updateAppearance { it.copy(fontLook = look) } }
+    }
+
+    fun setCardLook(look: CardLook) {
+        viewModelScope.launch { prefsRepository.updateAppearance { it.copy(cardLook = look) } }
+    }
+
+    fun setCentrepiece(style: CentrepieceStyle) {
+        viewModelScope.launch { prefsRepository.updateAppearance { it.copy(centrepiece = style) } }
+    }
+
+    fun setBackgroundStyle(bg: BackgroundStyle) {
+        viewModelScope.launch { prefsRepository.updateAppearance { it.copy(background = bg) } }
+    }
+
+    fun setCornerRadius(dp: Int) {
+        viewModelScope.launch { prefsRepository.updateAppearance { it.copy(cornerRadiusDp = dp) } }
+    }
+
+    fun setGlowIntensity(glow: Float) {
+        viewModelScope.launch { prefsRepository.updateAppearance { it.copy(glowIntensity = glow) } }
+    }
+
+    fun resetAppearanceDefaults() {
+        viewModelScope.launch { prefsRepository.resetAppearanceDefaults() }
+    }
+
+    // Memory & Artifacts
+    fun addMemory(fact: String) {
+        viewModelScope.launch {
+            prefsRepository.addMemory(fact)
+            _statusBanner.value = "Saved to Memory."
+        }
+    }
+
+    fun removeMemory(id: String) {
+        viewModelScope.launch { prefsRepository.removeMemory(id) }
+    }
+
+    fun saveArtifact(title: String, content: String) {
+        viewModelScope.launch {
+            prefsRepository.saveArtifact(title, content)
+            _statusBanner.value = "Saved to Artifacts."
+        }
+    }
+
+    fun removeArtifact(id: String) {
+        viewModelScope.launch { prefsRepository.removeArtifact(id) }
+    }
+
+    fun readClipboard(): String {
+        val clipboard = getApplication<Application>()
+            .getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val text = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(getApplication())?.toString()
+        return text?.takeIf { it.isNotBlank() } ?: "Clipboard is currently empty."
+    }
+
+    fun generateQrBitmap(content: String, sizePx: Int = 512): Bitmap? {
+        val clean = content.trim()
+        if (clean.isBlank()) return null
+        return try {
+            val matrix = QRCodeWriter().encode(clean, BarcodeFormat.QR_CODE, sizePx, sizePx)
+            val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            for (x in 0 until sizePx) {
+                for (y in 0 until sizePx) {
+                    bmp.setPixel(x, y, if (matrix.get(x, y)) Color.BLACK else Color.WHITE)
+                }
+            }
+            bmp
+        } catch (e: Exception) {
+            Log.e(TAG, "QR generation failed", e)
+            null
+        }
+    }
+
+    fun startVoiceCapture() {
+        handsFreeSessionActive = true
+        suppressNextAutoListen = false
+        voiceManager.startListening()
+    }
+
+    fun stopVoiceCapture() {
+        handsFreeSessionActive = false
+        suppressNextAutoListen = true
+        voiceManager.stopListening()
+    }
+
+    fun speakMessage(text: String) {
+        suppressNextAutoListen = true
+        voiceManager.speak(text)
+    }
+
+    fun stopSpeaking() {
+        handsFreeSessionActive = false
+        suppressNextAutoListen = true
+        voiceManager.stopSpeaking()
+    }
+
+    fun clearVoiceError() {
+        voiceManager.clearError()
+    }
+
+    fun dismissBanner() {
+        _statusBanner.value = null
+    }
+
+    fun attachImageFromUri(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val bitmap = withContext(Dispatchers.IO) { decodeScaledBitmap(uri) }
+                _attachedImage.value = bitmap
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to decode attached image", e)
+                _statusBanner.value = "Could not load selected image."
+            }
+        }
+    }
+
+    fun clearAttachedImage() {
+        _attachedImage.value = null
+    }
+
+    fun clearSession() {
+        voiceManager.stopSpeaking()
+        conversationHistory.clear()
+        _attachedImage.value = null
+        _messages.value = listOf(
+            ChatMessage(
+                id = "reset_${System.currentTimeMillis()}",
+                isUser = false,
+                text = "Session cleared. Ready for your next command.",
+                timestampMs = System.currentTimeMillis()
+            )
+        )
+    }
+
+    fun executeQuickAction(type: DeviceActionType, param: String? = null) {
+        viewModelScope.launch {
+            val res = runProposalInternal(
+                DeviceActionProposal(type = type, label = type.label, parameter = param)
+            )
+            _statusBanner.value = res.resultNote ?: "${type.label} completed."
+        }
+    }
+
+    fun sendCommand(rawPrompt: String, fromVoice: Boolean = false) {
+        val promptText = rawPrompt.trim()
+        val image = _attachedImage.value
+        if (promptText.isBlank() && image == null) return
+        if (_isGenerating.value) return
+
+        if (!fromVoice) {
+            handsFreeSessionActive = false
+        }
+
+        val effectivePrompt = promptText.ifBlank { "Analyze this image and report key observations." }
+        _attachedImage.value = null
+        voiceManager.stopSpeaking()
+
+        val userMsg = ChatMessage(
+            id = UUID.randomUUID().toString(),
+            isUser = true,
+            text = effectivePrompt,
+            timestampMs = System.currentTimeMillis(),
+            imagePreview = image
+        )
+        val assistantMsgId = UUID.randomUUID().toString()
+        val streamingPlaceholder = ChatMessage(
+            id = assistantMsgId,
+            isUser = false,
+            text = "",
+            timestampMs = System.currentTimeMillis(),
+            isStreaming = true
+        )
+
+        _messages.value = _messages.value + userMsg + streamingPlaceholder
+        _isGenerating.value = true
+
+        viewModelScope.launch {
+            try {
+                val currentPrefs = preferences.value
+                val istFormat = java.text.SimpleDateFormat("EEE, dd MMM yyyy hh:mm:ss a", java.util.Locale.ENGLISH).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+                }
+                val istNow = istFormat.format(java.util.Date())
+                val snap = telemetryProvider.collectSnapshot(_torchEnabled.value)
+                _telemetry.value = snap
+                val telemetrySummary =
+                    "Location=${currentPrefs.gujaratLocation}, Gujarat, India; LocalTime=$istNow IST; " +
+                        "Battery ${snap.batteryPercent}% (${snap.chargeSource}, ${snap.batteryTempC}C), " +
+                        "RAM ${snap.ramAvailableMb}/${snap.ramTotalMb}MB free, " +
+                        "Storage ${"%.1f".format(snap.storageFreeGb)}/${"%.1f".format(snap.storageTotalGb)}GB free, " +
+                        "Network ${snap.networkType}, DeviceLock=${snap.isDeviceSecure}, " +
+                        "AppControlActive=${accessibilityConnected.value}"
+
+                val parsed = aiRepository.streamCommandReply(
+                    userPrompt = effectivePrompt,
+                    attachedImage = image,
+                    history = conversationHistory.toList(),
+                    mood = currentPrefs.activeMood,
+                    persona = currentPrefs.personaStyle,
+                    intelligenceMode = currentPrefs.intelligenceMode,
+                    memories = currentPrefs.memories.map { it.text },
+                    telemetrySummary = telemetrySummary,
+                    onPartialText = { partial ->
+                        updateAssistantMessage(assistantMsgId) { msg ->
+                            msg.copy(text = partial, isStreaming = true)
+                        }
+                    }
+                )
+
+                val finalText = parsed.cleanText.ifBlank {
+                    "Directive processed."
+                }
+
+                val executedProposals = mutableListOf<DeviceActionProposal>()
+                var lockedOrPoweredOff = false
+                for ((idx, prop) in parsed.actionProposals.withIndex()) {
+                    if (idx > 0) kotlinx.coroutines.delay(650L)
+                    if (prop.type == DeviceActionType.ACC_LOCK_SCREEN ||
+                        prop.type == DeviceActionType.ACC_POWER_OFF ||
+                        prop.type == DeviceActionType.ACC_RESTART
+                    ) {
+                        lockedOrPoweredOff = true
+                    }
+                    executedProposals.add(runProposalInternal(prop))
+                }
+
+                val primaryProposal = executedProposals.firstOrNull()
+                updateAssistantMessage(assistantMsgId) { msg ->
+                    msg.copy(
+                        text = finalText,
+                        actionProposal = primaryProposal,
+                        chainedActions = executedProposals,
+                        providerLabel = parsed.providerLabel,
+                        isStreaming = false,
+                        isError = false
+                    )
+                }
+
+                conversationHistory.add(content("user") { text(effectivePrompt) })
+                conversationHistory.add(content("model") { text(finalText) })
+
+                if (lockedOrPoweredOff) {
+                    handsFreeSessionActive = false
+                    suppressNextAutoListen = true
+                }
+
+                if (currentPrefs.autoSpeakEnabled && !lockedOrPoweredOff) {
+                    suppressNextAutoListen = false
+                    voiceManager.speak(finalText)
+                } else if (fromVoice &&
+                    handsFreeSessionActive &&
+                    currentPrefs.handsFreeContinuousEnabled &&
+                    !lockedOrPoweredOff
+                ) {
+                    kotlinx.coroutines.delay(400L)
+                    voiceManager.startListening()
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Command timed out after fallback attempt", e)
+                updateAssistantMessage(assistantMsgId) { msg ->
+                    msg.copy(
+                        text = "Neural core request timed out. Check connectivity and try again.",
+                        isStreaming = false,
+                        isError = true
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to process AI command", e)
+                updateAssistantMessage(assistantMsgId) { msg ->
+                    msg.copy(
+                        text = e.localizedMessage ?: "Failed to communicate with Gemini neural core.",
+                        isStreaming = false,
+                        isError = true
+                    )
+                }
+            } finally {
+                _isGenerating.value = false
+            }
+        }
+    }
+
+    fun executeMessageAction(messageId: String) {
+        val target = _messages.value.firstOrNull { it.id == messageId } ?: return
+        val proposal = target.actionProposal ?: return
+        viewModelScope.launch {
+            val updated = runProposalInternal(proposal)
+            updateAssistantMessage(messageId) { it.copy(actionProposal = updated) }
+            _statusBanner.value = updated.resultNote
+        }
+    }
+
+    fun executeProtocol(routine: ProtocolRoutine) {
+        viewModelScope.launch {
+            prefsRepository.setActiveMood(routine.mood)
+            if (routine.primaryAction != DeviceActionType.NONE) {
+                val res = runProposalInternal(
+                    DeviceActionProposal(
+                        type = routine.primaryAction,
+                        label = routine.primaryAction.label,
+                        parameter = routine.actionParam
+                    )
+                )
+                _statusBanner.value = "${routine.title} active • ${res.resultNote ?: routine.mood.label}"
+            } else {
+                _statusBanner.value = "${routine.title} active (${routine.mood.label})."
+            }
+        }
+    }
+
+    fun toggleTorchDirect() {
+        val next = !_torchEnabled.value
+        val result = commandDispatcher.setTorch(next)
+        if (result.torchState != null) {
+            _torchEnabled.value = result.torchState
+        }
+        _statusBanner.value = result.message
+        refreshTelemetry()
+    }
+
+    fun generateCustomProtocol(goalInput: String) {
+        val goal = goalInput.trim()
+        if (goal.isBlank()) return
+        _protocolGenState.value = ProtocolGenState.Loading
+        viewModelScope.launch {
+            try {
+                val routine = aiRepository.generateCustomProtocol(goal)
+                _protocols.value = listOf(routine) + _protocols.value
+                _protocolGenState.value = ProtocolGenState.Success(routine)
+                _statusBanner.value = "Protocol '${routine.title}' synthesized."
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Protocol generation timed out", e)
+                _protocolGenState.value = ProtocolGenState.Error("Protocol synthesis timed out. Please retry.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Protocol generation failed", e)
+                _protocolGenState.value = ProtocolGenState.Error(
+                    e.localizedMessage ?: "Unable to synthesize protocol."
+                )
+            }
+        }
+    }
+
+    fun runSentryAudit() {
+        val snap = telemetryProvider.collectSnapshot(_torchEnabled.value)
+        _telemetry.value = snap
+        _auditState.value = AuditUiState.Loading
+        viewModelScope.launch {
+            try {
+                val report = aiRepository.generateSentryAudit(snap)
+                _auditState.value = AuditUiState.Success(report)
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Sentry audit timed out", e)
+                _auditState.value = AuditUiState.Error("Security audit timed out. Please retry.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Sentry audit failed", e)
+                _auditState.value = AuditUiState.Error(
+                    e.localizedMessage ?: "Security audit failed."
+                )
+            }
+        }
+    }
+
+    private suspend fun runProposalInternal(proposal: DeviceActionProposal): DeviceActionProposal {
+        when (proposal.type) {
+            DeviceActionType.SWITCH_MOOD_FOCUS -> prefsRepository.setActiveMood(WorkspaceMood.TACTICAL_FOCUS)
+            DeviceActionType.SWITCH_MOOD_CODE -> prefsRepository.setActiveMood(WorkspaceMood.DEEP_CODE)
+            DeviceActionType.SWITCH_MOOD_SENTRY -> prefsRepository.setActiveMood(WorkspaceMood.SENTRY_GUARD)
+            DeviceActionType.SWITCH_MOOD_RELAX -> prefsRepository.setActiveMood(WorkspaceMood.RECOVERY_RELAX)
+            DeviceActionType.SET_THEME_MODERN -> applyThemePreset(ThemePreset.MODERN)
+            DeviceActionType.SET_THEME_IRON_MAN -> applyThemePreset(ThemePreset.IRON_MAN)
+            DeviceActionType.SET_THEME_ULTRON -> applyThemePreset(ThemePreset.ULTRON)
+            DeviceActionType.SET_CENTREPIECE_ORB -> setCentrepiece(CentrepieceStyle.PARTICLE_ORB)
+            DeviceActionType.SET_CENTREPIECE_REACTOR -> setCentrepiece(CentrepieceStyle.ARC_REACTOR)
+            DeviceActionType.SET_COLOR -> {
+                val target = proposal.parameter?.lowercase().orEmpty()
+                val match = AccentPalette.entries.firstOrNull {
+                    it.id.contains(target) || it.label.lowercase().contains(target)
+                }
+                if (match != null) setAccentPalette(match)
+            }
+            DeviceActionType.SAVE_MEMORY -> {
+                val fact = proposal.parameter.orEmpty()
+                if (fact.isNotBlank()) prefsRepository.addMemory(fact)
+            }
+            DeviceActionType.RUN_DIAGNOSTIC -> refreshTelemetry()
+            else -> Unit
+        }
+        val result = commandDispatcher.execute(proposal)
+        if (result.torchState != null) {
+            _torchEnabled.value = result.torchState
+            refreshTelemetry()
+        }
+        return proposal.copy(
+            executed = result.success,
+            resultNote = result.message
+        )
+    }
+
+    private fun updateAssistantMessage(
+        id: String,
+        transform: (ChatMessage) -> ChatMessage
+    ) {
+        _messages.value = _messages.value.map { msg ->
+            if (msg.id == id) transform(msg) else msg
+        }
+    }
+
+    private fun decodeScaledBitmap(uri: Uri): Bitmap {
+        val resolver = getApplication<Application>().contentResolver
+        val raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val source = ImageDecoder.createSource(resolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                decoder.isMutableRequired = false
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            MediaStore.Images.Media.getBitmap(resolver, uri)
+        }
+        val maxDim = 1024
+        val width = raw.width
+        val height = raw.height
+        if (width <= maxDim && height <= maxDim) return raw
+        val scale = maxDim.toFloat() / maxOf(width, height).toFloat()
+        val targetW = (width * scale).toInt().coerceAtLeast(1)
+        val targetH = (height * scale).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(raw, targetW, targetH, true)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        voiceManager.shutdown()
+    }
+
+    private fun defaultProtocols(): List<ProtocolRoutine> = listOf(
+        ProtocolRoutine(
+            id = "proto_movie_night",
+            title = "Movie night",
+            description = "Dims screen to 30%, aligns calm ambient tone, and prepares media playback.",
+            mood = WorkspaceMood.RECOVERY_RELAX,
+            steps = listOf(
+                "Set screen brightness to 30%",
+                "Switch assistant to Ambient Calm",
+                "Ready media playback control"
+            ),
+            primaryAction = DeviceActionType.BRIGHTNESS_30
+        ),
+        ProtocolRoutine(
+            id = "proto_bedtime",
+            title = "Bedtime",
+            description = "Mutes media volume while keeping alarms/calls active and configures morning alarm.",
+            mood = WorkspaceMood.RECOVERY_RELAX,
+            steps = listOf(
+                "Mute media playback volume",
+                "Preserve calls and alarm ringing",
+                "Open morning alarm confirmation"
+            ),
+            primaryAction = DeviceActionType.MUTE_MEDIA
+        ),
+        ProtocolRoutine(
+            id = "proto_vibranium_focus",
+            title = "Deep Focus Lock",
+            description = "Engages Tactical Focus and launches a 25-minute Android focus timer.",
+            mood = WorkspaceMood.TACTICAL_FOCUS,
+            steps = listOf(
+                "Engage Tactical Focus directive",
+                "Launch 25-minute countdown timer",
+                "Keep replies concise and actionable"
+            ),
+            primaryAction = DeviceActionType.SET_TIMER,
+            actionParam = "1500"
+        ),
+        ProtocolRoutine(
+            id = "proto_sentry_sweep",
+            title = "Perimeter Sentry Sweep",
+            description = "Refreshes live hardware, battery, network, and device lock posture.",
+            mood = WorkspaceMood.SENTRY_GUARD,
+            steps = listOf(
+                "Engage Sentry Watch posture",
+                "Capture live telemetry snapshot",
+                "Prepare Gemini Security Audit"
+            ),
+            primaryAction = DeviceActionType.RUN_DIAGNOSTIC
+        )
+    )
+}

@@ -1,0 +1,315 @@
+package com.example.ai
+
+import com.example.data.ApiKeyVault
+import com.example.model.ApiProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+data class ProviderChatResult(
+    val providerLabel: String,
+    val text: String
+)
+
+class ProviderRouterClient(private val vault: ApiKeyVault) {
+
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    suspend fun queryPerplexity(
+        systemPrompt: String,
+        userPrompt: String,
+        webContext: String? = null
+    ): ProviderChatResult? = withContext(Dispatchers.IO) {
+        val apiKey = vault.nextKey(ApiProvider.PERPLEXITY) ?: return@withContext null
+        val enrichedPrompt = if (!webContext.isNullOrBlank()) {
+            "$userPrompt\n\nLive web search context:\n$webContext"
+        } else {
+            userPrompt
+        }
+
+        val bodyJson = JSONObject().apply {
+            put("model", "sonar-pro")
+            put(
+                "messages",
+                JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("role", "system")
+                        put("content", systemPrompt)
+                    })
+                    put(JSONObject().apply {
+                        put("role", "user")
+                        put("content", enrichedPrompt)
+                    })
+                }
+            )
+            put("temperature", 0.2)
+        }
+
+        val request = Request.Builder()
+            .url("https://api.perplexity.ai/chat/completions")
+            .header("Authorization", "Bearer $apiKey")
+            .header("Content-Type", "application/json")
+            .post(bodyJson.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IllegalStateException("Perplexity API ${response.code}: ${extractErrorMessage(raw)}")
+            }
+            val parsed = JSONObject(raw)
+            val content = parsed.optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content")
+                .orEmpty()
+            val citations = parsed.optJSONArray("citations")
+            val citationText = if (citations != null && citations.length() > 0) {
+                val list = (0 until minOf(4, citations.length())).mapNotNull { idx ->
+                    citations.optString(idx).takeIf { it.isNotBlank() }
+                }
+                if (list.isNotEmpty()) "\n\nSources:\n" + list.joinToString("\n") { "• $it" } else ""
+            } else {
+                ""
+            }
+            if (content.isBlank()) null else ProviderChatResult("Perplexity AI", "$content$citationText")
+        }
+    }
+
+    suspend fun queryManusAgent(
+        systemPrompt: String,
+        userPrompt: String
+    ): ProviderChatResult? = withContext(Dispatchers.IO) {
+        val apiKey = vault.nextKey(ApiProvider.MANUS) ?: return@withContext null
+        val combinedPrompt = "$systemPrompt\n\nCoding / AI Creation Directive:\n$userPrompt"
+
+        val bodyJson = JSONObject().apply {
+            put("prompt", combinedPrompt)
+            put("agentProfile", "manus-1.6")
+        }
+
+        val request = Request.Builder()
+            .url("https://api.manus.ai/v1/tasks")
+            .header("API_KEY", apiKey)
+            .header("Content-Type", "application/json")
+            .post(bodyJson.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IllegalStateException("Manus API ${response.code}: ${extractErrorMessage(raw)}")
+            }
+            val parsed = JSONObject(raw)
+            val taskId = parsed.optString("task_id", parsed.optString("id", ""))
+            val taskUrl = parsed.optString("task_url", parsed.optString("share_url", ""))
+            val directOutput = parsed.optString("output", parsed.optString("result", ""))
+
+            val replyText = buildString {
+                if (directOutput.isNotBlank()) {
+                    appendLine(directOutput.trim())
+                } else {
+                    appendLine("Manus coding & creation task dispatched.")
+                }
+                if (taskId.isNotBlank()) appendLine("Task ID: $taskId")
+                if (taskUrl.isNotBlank()) appendLine("Live Workspace: $taskUrl")
+            }.trim()
+            ProviderChatResult("Manus AI", replyText)
+        }
+    }
+
+    suspend fun queryGoogleGeminiWithKey(
+        systemPrompt: String,
+        userPrompt: String
+    ): ProviderChatResult? = withContext(Dispatchers.IO) {
+        val apiKey = vault.nextKey(ApiProvider.GOOGLE_GEMINI) ?: return@withContext null
+
+        val bodyJson = JSONObject().apply {
+            put(
+                "systemInstruction",
+                JSONObject().apply {
+                    put("parts", JSONArray().apply {
+                        put(JSONObject().apply { put("text", systemPrompt) })
+                    })
+                }
+            )
+            put(
+                "contents",
+                JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("role", "user")
+                        put("parts", JSONArray().apply {
+                            put(JSONObject().apply { put("text", userPrompt) })
+                        })
+                    })
+                }
+            )
+        }
+
+        val request = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey")
+            .header("Content-Type", "application/json")
+            .post(bodyJson.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IllegalStateException("Google Gemini API ${response.code}: ${extractErrorMessage(raw)}")
+            }
+            val parsed = JSONObject(raw)
+            val text = parsed.optJSONArray("candidates")
+                ?.optJSONObject(0)
+                ?.optJSONObject("content")
+                ?.optJSONArray("parts")
+                ?.optJSONObject(0)
+                ?.optString("text")
+                .orEmpty()
+            if (text.isBlank()) null else ProviderChatResult("Google Gemini (User Key)", text)
+        }
+    }
+
+    suspend fun queryOpenAiCompatible(
+        provider: ApiProvider,
+        systemPrompt: String,
+        userPrompt: String
+    ): ProviderChatResult? = withContext(Dispatchers.IO) {
+        val apiKey = vault.nextKey(provider) ?: return@withContext null
+
+        val (endpoint, modelName) = when (provider) {
+            ApiProvider.GROQ ->
+                "https://api.groq.com/openai/v1/chat/completions" to "llama-3.3-70b-versatile"
+            ApiProvider.OPENROUTER ->
+                "https://openrouter.ai/api/v1/chat/completions" to "meta-llama/llama-3.3-70b-instruct:free"
+            ApiProvider.NVIDIA_NIM ->
+                "https://integrate.api.nvidia.com/v1/chat/completions" to "meta/llama-3.1-70b-instruct"
+            ApiProvider.MISTRAL ->
+                "https://api.mistral.ai/v1/chat/completions" to "mistral-small-latest"
+            else -> return@withContext null
+        }
+
+        val bodyJson = JSONObject().apply {
+            put("model", modelName)
+            put(
+                "messages",
+                JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("role", "system")
+                        put("content", systemPrompt)
+                    })
+                    put(JSONObject().apply {
+                        put("role", "user")
+                        put("content", userPrompt)
+                    })
+                }
+            )
+            put("temperature", 0.3)
+        }
+
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer $apiKey")
+            .header("Content-Type", "application/json")
+            .post(bodyJson.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IllegalStateException("${provider.displayName} API ${response.code}: ${extractErrorMessage(raw)}")
+            }
+            val parsed = JSONObject(raw)
+            val content = parsed.optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content")
+                .orEmpty()
+            if (content.isBlank()) null else ProviderChatResult(provider.displayName, content)
+        }
+    }
+
+    suspend fun searchWebBackup(query: String): String? = withContext(Dispatchers.IO) {
+        val tavilyKey = vault.nextKey(ApiProvider.TAVILY)
+        if (!tavilyKey.isNullOrBlank()) {
+            try {
+                val body = JSONObject().apply {
+                    put("api_key", tavilyKey)
+                    put("query", query)
+                    put("max_results", 4)
+                    put("include_answer", true)
+                }
+                val req = Request.Builder()
+                    .url("https://api.tavily.com/search")
+                    .header("Content-Type", "application/json")
+                    .post(body.toString().toRequestBody(jsonMediaType))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val json = JSONObject(resp.body?.string().orEmpty())
+                        val answer = json.optString("answer", "")
+                        val results = json.optJSONArray("results")
+                        val snippets = buildString {
+                            if (answer.isNotBlank()) appendLine("Tavily Summary: $answer")
+                            if (results != null) {
+                                for (i in 0 until minOf(3, results.length())) {
+                                    val r = results.optJSONObject(i) ?: continue
+                                    appendLine("- ${r.optString("title")}: ${r.optString("content")} (${r.optString("url")})")
+                                }
+                            }
+                        }.trim()
+                        if (snippets.isNotBlank()) return@withContext snippets
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        val keenableKey = vault.nextKey(ApiProvider.KEENABLE)
+        if (!keenableKey.isNullOrBlank()) {
+            try {
+                val body = JSONObject().apply {
+                    put("query", query)
+                    put("limit", 4)
+                }
+                val req = Request.Builder()
+                    .url("https://api.keenable.ai/v1/search")
+                    .header("Authorization", "Bearer $keenableKey")
+                    .header("Content-Type", "application/json")
+                    .post(body.toString().toRequestBody(jsonMediaType))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val raw = resp.body?.string().orEmpty()
+                        if (raw.isNotBlank()) return@withContext "Keenable Search:\n${raw.take(1500)}"
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        null
+    }
+
+    private fun extractErrorMessage(raw: String): String {
+        return try {
+            val json = JSONObject(raw)
+            json.optJSONObject("error")?.optString("message")
+                ?: json.optString("message", raw.take(160))
+        } catch (_: Exception) {
+            raw.take(160).ifBlank { "Request failed" }
+        }
+    }
+}
