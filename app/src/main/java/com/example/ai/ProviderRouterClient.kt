@@ -242,6 +242,122 @@ class ProviderRouterClient(private val vault: ApiKeyVault) {
         }
     }
 
+    suspend fun queryLlamafile(
+        endpointUrl: String,
+        systemPrompt: String,
+        userPrompt: String
+    ): ProviderChatResult? = withContext(Dispatchers.IO) {
+        val base = endpointUrl.trim().trimEnd('/')
+        if (base.isBlank()) return@withContext null
+        val chatUrl = if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
+
+        val bodyJson = JSONObject().apply {
+            put("model", "LLaMA_CPP")
+            put(
+                "messages",
+                JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("role", "system")
+                        put("content", systemPrompt)
+                    })
+                    put(JSONObject().apply {
+                        put("role", "user")
+                        put("content", userPrompt)
+                    })
+                }
+            )
+            put("temperature", 0.35)
+        }
+
+        val request = Request.Builder()
+            .url(chatUrl)
+            .header("Content-Type", "application/json")
+            .post(bodyJson.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IllegalStateException("Llamafile ${response.code}: ${extractErrorMessage(raw)}")
+            }
+            val parsed = JSONObject(raw)
+            val content = parsed.optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content")
+                .orEmpty()
+            if (content.isBlank()) null else ProviderChatResult("Llamafile (Local/LAN)", content)
+        }
+    }
+
+    suspend fun testLlamafileConnection(endpointUrl: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = endpointUrl.trim().trimEnd('/')
+            val modelsUrl = if (base.endsWith("/v1")) "$base/models" else "$base/v1/models"
+            val req = Request.Builder().url(modelsUrl).get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("HTTP ${resp.code} from $modelsUrl")
+                }
+                val raw = resp.body?.string().orEmpty()
+                val modelId = JSONObject(raw).optJSONArray("data")
+                    ?.optJSONObject(0)
+                    ?.optString("id")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "llamafile-model"
+                "Connected to Llamafile ($modelId)"
+            }
+        }
+    }
+
+    suspend fun queryHuggingFace(
+        modelId: String,
+        systemPrompt: String,
+        userPrompt: String
+    ): ProviderChatResult? = withContext(Dispatchers.IO) {
+        val apiKey = vault.nextKey(ApiProvider.HUGGING_FACE) ?: return@withContext null
+        val targetModel = modelId.trim().ifBlank { "Qwen/Qwen3-4B-Instruct-2507" }
+
+        val bodyJson = JSONObject().apply {
+            put("model", targetModel)
+            put(
+                "messages",
+                JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("role", "system")
+                        put("content", systemPrompt)
+                    })
+                    put(JSONObject().apply {
+                        put("role", "user")
+                        put("content", userPrompt)
+                    })
+                }
+            )
+            put("temperature", 0.35)
+        }
+
+        val request = Request.Builder()
+            .url("https://router.huggingface.co/v1/chat/completions")
+            .header("Authorization", "Bearer $apiKey")
+            .header("Content-Type", "application/json")
+            .post(bodyJson.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IllegalStateException("Hugging Face ${response.code}: ${extractErrorMessage(raw)}")
+            }
+            val parsed = JSONObject(raw)
+            val content = parsed.optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content")
+                .orEmpty()
+            if (content.isBlank()) null else ProviderChatResult("HF · ${targetModel.substringAfterLast('/')}", content)
+        }
+    }
+
     suspend fun searchWebBackup(query: String): String? = withContext(Dispatchers.IO) {
         val tavilyKey = vault.nextKey(ApiProvider.TAVILY)
         if (!tavilyKey.isNullOrBlank()) {

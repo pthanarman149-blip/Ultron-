@@ -51,6 +51,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.configureAppCheck
+import com.example.model.ApiProvider
 import com.example.service.UltronSentinelService
 import com.example.ui.components.UltronBackgroundCanvas
 import com.example.ui.screens.ApiKeysScreen
@@ -59,6 +60,7 @@ import com.example.ui.screens.ArtifactsScreen
 import com.example.ui.screens.ConversationScreen
 import com.example.ui.screens.HomeHubScreen
 import com.example.ui.screens.IdeasScreen
+import com.example.ui.screens.LocalModelsScreen
 import com.example.ui.screens.MemoryScreen
 import com.example.ui.screens.MenuDestination
 import com.example.ui.screens.PhoneControlsScreen
@@ -79,6 +81,7 @@ const val ROUTE_ARTIFACTS = "artifacts"
 const val ROUTE_PROTOCOLS = "protocols"
 const val ROUTE_SENTRY = "sentry"
 const val ROUTE_PHONE_CONTROLS = "phone_controls"
+const val ROUTE_LOCAL_MODELS = "local_models"
 const val ROUTE_APPEARANCE = "appearance"
 const val ROUTE_SETTINGS = "settings"
 const val ROUTE_API_KEYS = "api_keys"
@@ -141,6 +144,9 @@ fun UltronAppRoot(
     val sentinelStatus by viewModel.sentinelStatus.collectAsStateWithLifecycle()
     val accessibilityConnected by viewModel.accessibilityConnected.collectAsStateWithLifecycle()
     val connectedProviders by viewModel.connectedProviders.collectAsStateWithLifecycle()
+    val installedLocalModels by viewModel.installedLocalModels.collectAsStateWithLifecycle()
+    val localDownloadState by viewModel.localDownloadState.collectAsStateWithLifecycle()
+    val localEngineState by viewModel.localEngineState.collectAsStateWithLifecycle()
     val torchEnabled by viewModel.torchEnabled.collectAsStateWithLifecycle()
     val attachedImage by viewModel.attachedImage.collectAsStateWithLifecycle()
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
@@ -421,9 +427,32 @@ fun UltronAppRoot(
                                         onSelectPersona = viewModel::setPersona,
                                         onSelectMood = viewModel::setMood,
                                         onOpenApiKeys = { pushSubRoute(ROUTE_API_KEYS) },
+                                        onOpenLocalModels = { pushSubRoute(ROUTE_LOCAL_MODELS) },
                                         onOpenDevices = { pushSubRoute(ROUTE_PHONE_CONTROLS) },
                                         onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
                                         onOpenAppearance = { pushSubRoute(ROUTE_APPEARANCE) },
+                                        onClose = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable(ROUTE_LOCAL_MODELS) {
+                                    LocalModelsScreen(
+                                        preferences = preferences,
+                                        installedModels = installedLocalModels,
+                                        downloadState = localDownloadState,
+                                        engineState = localEngineState,
+                                        hasHfToken = connectedProviders.contains(ApiProvider.HUGGING_FACE),
+                                        onDownloadPreset = viewModel::downloadGgufPreset,
+                                        onDownloadCustomUrl = viewModel::downloadCustomGgufUrl,
+                                        onCancelDownload = viewModel::cancelGgufDownload,
+                                        onImportGgufUri = viewModel::importLocalGgufUri,
+                                        onActivateLocalModel = viewModel::activateLocalGguf,
+                                        onUnloadLocalModel = viewModel::unloadLocalGguf,
+                                        onDeleteLocalModel = viewModel::deleteLocalGguf,
+                                        onSaveLlamafileEndpoint = viewModel::setLlamafileEndpoint,
+                                        onTestLlamafileEndpoint = viewModel::testLlamafileEndpoint,
+                                        onSelectHfCloudModel = viewModel::setHuggingFaceCloudModel,
+                                        onOpenApiKeys = { pushSubRoute(ROUTE_API_KEYS) },
                                         onClose = { navController.popBackStack() }
                                     )
                                 }
@@ -459,6 +488,7 @@ fun UltronAppRoot(
                             MenuDestination.PROTOCOLS -> ROUTE_PROTOCOLS
                             MenuDestination.SENTRY -> ROUTE_SENTRY
                             MenuDestination.PHONE_CONTROLS -> ROUTE_PHONE_CONTROLS
+                            MenuDestination.LOCAL_MODELS -> ROUTE_LOCAL_MODELS
                             MenuDestination.APPEARANCE -> ROUTE_APPEARANCE
                             MenuDestination.SETTINGS -> ROUTE_SETTINGS
                         }

@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Psychology
@@ -48,6 +49,7 @@ enum class MenuDestination {
     PROTOCOLS,
     SENTRY,
     PHONE_CONTROLS,
+    LOCAL_MODELS,
     APPEARANCE,
     SETTINGS
 }
@@ -146,6 +148,13 @@ fun UltronMenuSheet(
                 subtitle = "Wi-Fi, sound, brightness & app control",
                 onClick = { onSelectDestination(MenuDestination.PHONE_CONTROLS) },
                 testTag = "menu_phone_controls"
+            )
+            MenuRow(
+                icon = Icons.Outlined.Memory,
+                title = "GGUF & Offline AI",
+                subtitle = "Qwen3-4B, Llama-3, Mistral & Llamafile",
+                onClick = { onSelectDestination(MenuDestination.LOCAL_MODELS) },
+                testTag = "menu_local_models"
             )
             MenuRow(
                 icon = Icons.Outlined.Palette,

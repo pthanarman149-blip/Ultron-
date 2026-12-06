@@ -35,6 +35,10 @@ class UltronPreferencesRepository(private val context: Context) {
         val PERSONA_STYLE = stringPreferencesKey("persona_style")
         val INTELLIGENCE_MODE = stringPreferencesKey("intelligence_mode")
         val GUJARAT_LOCATION = stringPreferencesKey("gujarat_location")
+        val ACTIVE_LOCAL_MODEL_PATH = stringPreferencesKey("active_local_model_path")
+        val ACTIVE_LOCAL_MODEL_NAME = stringPreferencesKey("active_local_model_name")
+        val LLAMAFILE_ENDPOINT = stringPreferencesKey("llamafile_endpoint")
+        val HF_CLOUD_MODEL = stringPreferencesKey("hf_cloud_model")
         val AUTO_SPEAK = booleanPreferencesKey("auto_speak")
         val HANDS_FREE_CONTINUOUS = booleanPreferencesKey("hands_free_continuous")
         val SENTINEL_24X7 = booleanPreferencesKey("sentinel_24x7")
@@ -79,6 +83,12 @@ class UltronPreferencesRepository(private val context: Context) {
             intelligenceMode = IntelligenceMode.entries.firstOrNull { it.id == prefs[Keys.INTELLIGENCE_MODE] }
                 ?: IntelligenceMode.AUTO,
             gujaratLocation = prefs[Keys.GUJARAT_LOCATION]?.takeIf { it.isNotBlank() } ?: "Ahmedabad",
+            activeLocalModelPath = prefs[Keys.ACTIVE_LOCAL_MODEL_PATH].orEmpty(),
+            activeLocalModelName = prefs[Keys.ACTIVE_LOCAL_MODEL_NAME].orEmpty(),
+            llamafileEndpoint = prefs[Keys.LLAMAFILE_ENDPOINT]?.takeIf { it.isNotBlank() }
+                ?: "http://127.0.0.1:8080/v1",
+            huggingFaceCloudModel = prefs[Keys.HF_CLOUD_MODEL]?.takeIf { it.isNotBlank() }
+                ?: "Qwen/Qwen3-4B-Instruct-2507",
             autoSpeakEnabled = prefs[Keys.AUTO_SPEAK] ?: true,
             handsFreeContinuousEnabled = prefs[Keys.HANDS_FREE_CONTINUOUS] ?: true,
             sentinel24x7Enabled = prefs[Keys.SENTINEL_24X7] ?: false,
@@ -106,6 +116,23 @@ class UltronPreferencesRepository(private val context: Context) {
     suspend fun setGujaratLocation(location: String) {
         val clean = location.trim().ifBlank { "Ahmedabad" }
         context.ultronDataStore.edit { it[Keys.GUJARAT_LOCATION] = clean }
+    }
+
+    suspend fun setActiveLocalModel(path: String, name: String) {
+        context.ultronDataStore.edit {
+            it[Keys.ACTIVE_LOCAL_MODEL_PATH] = path
+            it[Keys.ACTIVE_LOCAL_MODEL_NAME] = name
+        }
+    }
+
+    suspend fun setLlamafileEndpoint(url: String) {
+        val clean = url.trim().ifBlank { "http://127.0.0.1:8080/v1" }
+        context.ultronDataStore.edit { it[Keys.LLAMAFILE_ENDPOINT] = clean }
+    }
+
+    suspend fun setHuggingFaceCloudModel(modelId: String) {
+        val clean = modelId.trim().ifBlank { "Qwen/Qwen3-4B-Instruct-2507" }
+        context.ultronDataStore.edit { it[Keys.HF_CLOUD_MODEL] = clean }
     }
 
     suspend fun setAutoSpeak(enabled: Boolean) {

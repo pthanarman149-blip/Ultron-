@@ -327,6 +327,13 @@ enum class ApiProvider(
         subtitle = "Mistral models alongside Gemini and Groq.",
         placeholder = "Mistral API key"
     ),
+    HUGGING_FACE(
+        id = "hugging_face",
+        displayName = "Hugging Face",
+        category = "OPEN-SOURCE GGUF & HF",
+        subtitle = "Run Qwen3-4B, Llama-3-8B & Mistral-7B via Hugging Face Router.",
+        placeholder = "hf_... Hugging Face token"
+    ),
     TAVILY(
         id = "tavily",
         displayName = "Tavily",
@@ -350,11 +357,78 @@ enum class IntelligenceMode(
 ) {
     AUTO("auto", "Auto", "Smart routing: Research → Perplexity/Search, Coding → Manus/Gemini, Chat → Gemini/Groq"),
     GEMINI("gemini", "Gemini", "Google Gemini (your rotated API keys or built-in Firebase AI Logic)"),
+    LOCAL_GGUF("local_gguf", "Offline GGUF (On-Device)", "Run downloaded Qwen3-4B, Llama-3 or Mistral GGUF models offline on phone"),
+    LLAMAFILE("llamafile", "Llamafile Server", "Connect to Mozilla-Ocho/llamafile running locally or on your PC (LAN)"),
+    HUGGING_FACE("hugging_face", "Hugging Face (Qwen3 / Llama-3)", "Run open-source Qwen3-4B, Llama-3-8B, Mistral-7B via HF Inference"),
     PERPLEXITY_RESEARCH("perplexity", "Perplexity Research", "Deep research with Perplexity AI & web citations"),
     MANUS_CODING("manus", "Manus Coding", "Coding & AI creation via Manus Agent API"),
     GROQ_FAST("groq", "Groq Fast", "High-speed voice & chat responses via Groq"),
     EXTRA_PROVIDERS("extra", "OpenRouter / NIM / Mistral", "Route via configured extra free providers")
 }
+
+data class GgufModelPreset(
+    val id: String,
+    val repoName: String,
+    val displayName: String,
+    val fileName: String,
+    val downloadUrl: String,
+    val paramLabel: String,
+    val sizeLabel: String,
+    val ramHint: String,
+    val isRecommended: Boolean = false,
+    val isSmallUnder5B: Boolean = true
+)
+
+val RECOMMENDED_GGUF_MODELS: List<GgufModelPreset> = listOf(
+    GgufModelPreset(
+        id = "qwen3_4b",
+        repoName = "Qwen / Qwen3-4B-GGUF",
+        displayName = "Qwen 3 · 4B",
+        fileName = "Qwen3-4B-Q4_K_M.gguf",
+        downloadUrl = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
+        paramLabel = "GGUF · 4B",
+        sizeLabel = "~2.50 GB",
+        ramHint = "Fast · Lightweight · Smart · 8GB+ RAM OK",
+        isRecommended = true,
+        isSmallUnder5B = true
+    ),
+    GgufModelPreset(
+        id = "qwen3_1_7b",
+        repoName = "Qwen / Qwen3-1.7B-GGUF",
+        displayName = "Qwen 3 · 1.7B (Mobile)",
+        fileName = "Qwen3-1.7B-Q4_K_M.gguf",
+        downloadUrl = "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf",
+        paramLabel = "GGUF · 1.7B",
+        sizeLabel = "~1.28 GB",
+        ramHint = "Ultra-Fast on Vivo Y29 · Offline Ready · 4GB+ RAM",
+        isRecommended = false,
+        isSmallUnder5B = true
+    ),
+    GgufModelPreset(
+        id = "llama3_8b",
+        repoName = "meta-llama / Llama-3-8B-GGUF",
+        displayName = "Llama-3 · 8B Instruct",
+        fileName = "Meta-Llama-3-8B-Instruct-Q4_K_M.gguf",
+        downloadUrl = "https://huggingface.co/bartowski/Meta-Llama-3-8B-Instruct-GGUF/resolve/main/Meta-Llama-3-8B-Instruct-Q4_K_M.gguf",
+        paramLabel = "GGUF · 8B",
+        sizeLabel = "~4.92 GB",
+        ramHint = "High Reasoning · Best with 8GB–12GB RAM or Llamafile PC",
+        isRecommended = false,
+        isSmallUnder5B = false
+    ),
+    GgufModelPreset(
+        id = "mistral_7b",
+        repoName = "mistralai / Mistral-7B-GGUF",
+        displayName = "Mistral · 7B v0.3",
+        fileName = "Mistral-7B-Instruct-v0.3-Q4_K_M.gguf",
+        downloadUrl = "https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/main/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf",
+        paramLabel = "GGUF · 7B",
+        sizeLabel = "~4.37 GB",
+        ramHint = "Balanced Open Model · Phone 8GB+ or Llamafile PC",
+        isRecommended = false,
+        isSmallUnder5B = false
+    )
+)
 
 val GUJARAT_LOCATIONS: List<String> = listOf(
     "Ahmedabad",
@@ -402,6 +476,10 @@ data class UltronPreferences(
     val personaStyle: PersonaStyle = PersonaStyle.SOVEREIGN,
     val intelligenceMode: IntelligenceMode = IntelligenceMode.AUTO,
     val gujaratLocation: String = "Ahmedabad",
+    val activeLocalModelPath: String = "",
+    val activeLocalModelName: String = "",
+    val llamafileEndpoint: String = "http://127.0.0.1:8080/v1",
+    val huggingFaceCloudModel: String = "Qwen/Qwen3-4B-Instruct-2507",
     val autoSpeakEnabled: Boolean = true,
     val handsFreeContinuousEnabled: Boolean = true,
     val sentinel24x7Enabled: Boolean = false,

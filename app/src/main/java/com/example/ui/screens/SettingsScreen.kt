@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DashboardCustomize
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Search
@@ -103,6 +104,7 @@ fun SettingsScreen(
     onSelectPersona: (PersonaStyle) -> Unit,
     onSelectMood: (WorkspaceMood) -> Unit,
     onOpenApiKeys: () -> Unit,
+    onOpenLocalModels: () -> Unit,
     onOpenDevices: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenAppearance: () -> Unit,
@@ -158,9 +160,11 @@ fun SettingsScreen(
     val matchesVoice = query.isBlank() ||
         "voice wake word direct 24/7 sentinel tts hands-free boot".contains(query, ignoreCase = true)
     val matchesApiKeys = query.isBlank() ||
-        "api keys gemini perplexity protelixy manus groq openrouter nvidia mistral tavily keenable".contains(query, ignoreCase = true)
+        "api keys gemini perplexity protelixy manus groq openrouter nvidia mistral tavily keenable hugging face".contains(query, ignoreCase = true)
+    val matchesLocalModels = query.isBlank() ||
+        "gguf offline local qwen llamafile huggingface mistral".contains(query, ignoreCase = true)
     val matchesIntelligence = query.isBlank() ||
-        "intelligence auto gemini perplexity manus coding research persona mood".contains(query, ignoreCase = true)
+        "intelligence auto gemini perplexity manus coding research persona mood gguf llamafile".contains(query, ignoreCase = true)
     val matchesDevices = query.isBlank() ||
         "devices app control accessibility power phone".contains(query, ignoreCase = true)
     val matchesInterface = query.isBlank() ||
@@ -236,7 +240,7 @@ fun SettingsScreen(
             }
 
             // Primary Settings Rows Card (Screenshot 174306)
-            if (matchesVoice || matchesApiKeys || matchesIntelligence || matchesDevices || matchesInterface) {
+            if (matchesVoice || matchesApiKeys || matchesLocalModels || matchesIntelligence || matchesDevices || matchesInterface) {
                 item {
                     OutlinedCard(
                         colors = CardDefaults.outlinedCardColors(
@@ -285,6 +289,21 @@ fun SettingsScreen(
                                     statusHighlight = true,
                                     onClick = { activeSubSheet = SettingsSubSheet.INTELLIGENCE },
                                     testTag = "settings_row_intelligence"
+                                )
+                                needsDivider = true
+                            }
+
+                            if (matchesLocalModels) {
+                                if (needsDivider) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                                }
+                                SettingsHubRow(
+                                    icon = Icons.Filled.Memory,
+                                    title = "GGUF & Offline AI",
+                                    statusText = preferences.activeLocalModelName.ifBlank { "Qwen3 / Llamafile" },
+                                    statusHighlight = preferences.activeLocalModelPath.isNotBlank(),
+                                    onClick = onOpenLocalModels,
+                                    testTag = "settings_row_local_models"
                                 )
                                 needsDivider = true
                             }

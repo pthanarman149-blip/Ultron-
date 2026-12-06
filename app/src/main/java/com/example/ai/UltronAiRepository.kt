@@ -60,7 +60,8 @@ data class ParsedAssistantReply(
 }
 
 class UltronAiRepository(
-    private val routerClient: ProviderRouterClient? = null
+    private val routerClient: ProviderRouterClient? = null,
+    private val localGgufManager: LocalGgufManager? = null
 ) {
 
     private val auditSchema = Schema.obj(
@@ -326,6 +327,10 @@ class UltronAiRepository(
         mood: WorkspaceMood,
         persona: PersonaStyle,
         intelligenceMode: IntelligenceMode = IntelligenceMode.AUTO,
+        activeLocalModelPath: String = "",
+        activeLocalModelName: String = "",
+        llamafileEndpoint: String = "http://127.0.0.1:8080/v1",
+        huggingFaceModelId: String = "Qwen/Qwen3-4B-Instruct-2507",
         memories: List<String> = emptyList(),
         telemetrySummary: String,
         onPartialText: (String) -> Unit
@@ -337,6 +342,27 @@ class UltronAiRepository(
             telemetrySummary = telemetrySummary
         )
 
+        if (attachedImage == null && intelligenceMode == IntelligenceMode.LOCAL_GGUF && localGgufManager != null) {
+            if (activeLocalModelPath.isBlank()) {
+                return ParsedAssistantReply(
+                    cleanText = "No offline GGUF model is loaded yet. Open Menu → GGUF & Offline AI to download Qwen3-4B / Qwen3-1.7B or pick a .gguf file.",
+                    actionProposals = emptyList(),
+                    providerLabel = "Offline GGUF"
+                )
+            }
+            val localReply = localGgufManager.generateReply(
+                modelPath = activeLocalModelPath,
+                modelName = activeLocalModelName.ifBlank { "Local GGUF" },
+                systemPrompt = systemInstruction,
+                userPrompt = userPrompt,
+                onPartialText = { partial -> onPartialText(stripActionTagForDisplay(partial)) }
+            )
+            return parseActionFromReply(
+                localReply,
+                providerLabel = "Offline GGUF (${activeLocalModelName.ifBlank { "Local" }})"
+            )
+        }
+
         var enrichedUserPrompt = userPrompt
 
         if (attachedImage == null && routerClient != null) {
@@ -344,6 +370,8 @@ class UltronAiRepository(
                 userPrompt = userPrompt,
                 systemInstruction = systemInstruction,
                 intelligenceMode = intelligenceMode,
+                llamafileEndpoint = llamafileEndpoint,
+                huggingFaceModelId = huggingFaceModelId,
                 router = routerClient
             )
             if (routed != null) {
@@ -398,10 +426,19 @@ class UltronAiRepository(
         userPrompt: String,
         systemInstruction: String,
         intelligenceMode: IntelligenceMode,
+        llamafileEndpoint: String,
+        huggingFaceModelId: String,
         router: ProviderRouterClient
     ): ProviderChatResult? {
         return try {
             when (intelligenceMode) {
+                IntelligenceMode.LOCAL_GGUF -> null
+                IntelligenceMode.LLAMAFILE -> {
+                    router.queryLlamafile(llamafileEndpoint, systemInstruction, userPrompt)
+                }
+                IntelligenceMode.HUGGING_FACE -> {
+                    router.queryHuggingFace(huggingFaceModelId, systemInstruction, userPrompt)
+                }
                 IntelligenceMode.PERPLEXITY_RESEARCH -> {
                     router.queryPerplexity(systemInstruction, userPrompt)
                 }
@@ -432,6 +469,7 @@ class UltronAiRepository(
                         else -> {
                             router.queryGoogleGeminiWithKey(systemInstruction, userPrompt)
                                 ?: router.queryOpenAiCompatible(ApiProvider.GROQ, systemInstruction, userPrompt)
+                                ?: router.queryHuggingFace(huggingFaceModelId, systemInstruction, userPrompt)
                         }
                     }
                 }

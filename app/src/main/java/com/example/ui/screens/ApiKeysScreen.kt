@@ -322,7 +322,34 @@ fun ApiKeysScreen(
                 }
             }
 
-            // Section 4: WEB SEARCH BACKUP
+            // Section 4: OPEN-SOURCE GGUF & HUGGING FACE
+            item {
+                SectionLabel("OPEN-SOURCE GGUF & HUGGING FACE")
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedCard(
+                    colors = CardDefaults.outlinedCardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.9f)
+                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column {
+                        ProviderKeyBlock(
+                            provider = ApiProvider.HUGGING_FACE,
+                            isConnected = connectedProviders.contains(ApiProvider.HUGGING_FACE),
+                            keyCount = keyCountFor(ApiProvider.HUGGING_FACE),
+                            draftValue = draftInputs[ApiProvider.HUGGING_FACE].orEmpty(),
+                            onValueChange = { draftInputs[ApiProvider.HUGGING_FACE] = it },
+                            onRemove = {
+                                draftInputs.remove(ApiProvider.HUGGING_FACE)
+                                onRemoveProvider(ApiProvider.HUGGING_FACE)
+                            },
+                            extraStatusNote = "Optional for offline GGUF downloads; required only for HF Cloud Inference Router."
+                        )
+                    }
+                }
+            }
+
+            // Section 5: WEB SEARCH BACKUP
             item {
                 SectionLabel("WEB SEARCH BACKUP")
                 Spacer(modifier = Modifier.height(8.dp))

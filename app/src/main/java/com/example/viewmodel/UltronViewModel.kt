@@ -12,6 +12,10 @@ import android.provider.MediaStore
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.GgufDownloadState
+import com.example.ai.LocalEngineState
+import com.example.ai.LocalGgufFileInfo
+import com.example.ai.LocalGgufManager
 import com.example.ai.ProviderRouterClient
 import com.example.ai.UltronAiRepository
 import com.example.data.ApiKeyVault
@@ -27,6 +31,7 @@ import com.example.model.DeviceActionProposal
 import com.example.model.DeviceActionType
 import com.example.model.DeviceTelemetry
 import com.example.model.FontLook
+import com.example.model.GgufModelPreset
 import com.example.model.IntelligenceMode
 import com.example.model.PersonaStyle
 import com.example.model.ProtocolGenState
@@ -62,7 +67,9 @@ private const val TAG = "UltronViewModel"
 class UltronViewModel(application: Application) : AndroidViewModel(application) {
 
     private val apiKeyVault = ApiKeyVault(application)
-    private val aiRepository = UltronAiRepository(ProviderRouterClient(apiKeyVault))
+    private val routerClient = ProviderRouterClient(apiKeyVault)
+    private val localGgufManager = LocalGgufManager(application)
+    private val aiRepository = UltronAiRepository(routerClient, localGgufManager)
     private val prefsRepository = UltronPreferencesRepository(application)
     private val telemetryProvider = DeviceTelemetryProvider(application)
     private val commandDispatcher = AndroidCommandDispatcher(application)
@@ -102,6 +109,9 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
     val sentinelStatus: StateFlow<SentinelStatus> = UltronSentinelService.status
     val accessibilityConnected: StateFlow<Boolean> = UltronAccessibilityService.isConnected
     val connectedProviders: StateFlow<Set<ApiProvider>> = apiKeyVault.connectedProviders
+    val installedLocalModels: StateFlow<List<LocalGgufFileInfo>> = localGgufManager.installedModels
+    val localDownloadState: StateFlow<GgufDownloadState?> = localGgufManager.downloadState
+    val localEngineState: StateFlow<LocalEngineState> = localGgufManager.engineState
 
     private val _torchEnabled = MutableStateFlow(false)
     val torchEnabled: StateFlow<Boolean> = _torchEnabled.asStateFlow()
@@ -219,6 +229,123 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             prefsRepository.setGujaratLocation(clean)
             _statusBanner.value = "Location set to $clean, Gujarat, India (IST)."
+        }
+    }
+
+    fun downloadGgufPreset(preset: GgufModelPreset) {
+        val hfToken = apiKeyVault.nextKey(ApiProvider.HUGGING_FACE)
+        localGgufManager.startPresetDownload(
+            preset = preset,
+            hfToken = hfToken,
+            onComplete = { info ->
+                viewModelScope.launch {
+                    prefsRepository.setActiveLocalModel(info.absolutePath, preset.displayName)
+                    prefsRepository.setIntelligenceMode(IntelligenceMode.LOCAL_GGUF)
+                    _statusBanner.value = "${preset.displayName} downloaded & selected for Offline GGUF mode."
+                }
+            },
+            onError = { msg ->
+                _statusBanner.value = msg
+            }
+        )
+    }
+
+    fun downloadCustomGgufUrl(fileName: String, url: String) {
+        if (url.isBlank()) {
+            _statusBanner.value = "Paste a valid Hugging Face .gguf download URL."
+            return
+        }
+        val hfToken = apiKeyVault.nextKey(ApiProvider.HUGGING_FACE)
+        localGgufManager.startUrlDownload(
+            presetId = "custom_url",
+            fileName = fileName.ifBlank { url.substringAfterLast('/').substringBefore('?').ifBlank { "custom-model.gguf" } },
+            url = url,
+            hfToken = hfToken,
+            onComplete = { info ->
+                viewModelScope.launch {
+                    prefsRepository.setActiveLocalModel(info.absolutePath, info.fileName)
+                    prefsRepository.setIntelligenceMode(IntelligenceMode.LOCAL_GGUF)
+                    _statusBanner.value = "${info.fileName} downloaded & activated."
+                }
+            },
+            onError = { msg ->
+                _statusBanner.value = msg
+            }
+        )
+    }
+
+    fun cancelGgufDownload() {
+        localGgufManager.cancelDownload()
+        _statusBanner.value = "Model download cancelled."
+    }
+
+    fun importLocalGgufUri(uri: Uri) {
+        viewModelScope.launch {
+            localGgufManager.importFromUri(uri)
+                .onSuccess { info ->
+                    prefsRepository.setActiveLocalModel(info.absolutePath, info.fileName)
+                    prefsRepository.setIntelligenceMode(IntelligenceMode.LOCAL_GGUF)
+                    _statusBanner.value = "Imported ${info.fileName} & switched to Offline GGUF."
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.message ?: "Could not import GGUF file."
+                }
+        }
+    }
+
+    fun activateLocalGguf(path: String, displayName: String) {
+        viewModelScope.launch {
+            prefsRepository.setActiveLocalModel(path, displayName)
+            prefsRepository.setIntelligenceMode(IntelligenceMode.LOCAL_GGUF)
+            _statusBanner.value = "Loading $displayName offline..."
+            localGgufManager.ensureLoaded(path, displayName)
+                .onSuccess {
+                    _statusBanner.value = "$displayName loaded & ready offline."
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.message ?: "Failed to load GGUF model."
+                }
+        }
+    }
+
+    fun unloadLocalGguf() {
+        localGgufManager.unloadModel()
+        _statusBanner.value = "Offline GGUF engine unloaded from RAM."
+    }
+
+    fun deleteLocalGguf(path: String) {
+        viewModelScope.launch {
+            localGgufManager.deleteModel(path)
+            if (preferences.value.activeLocalModelPath == path) {
+                prefsRepository.setActiveLocalModel("", "")
+            }
+            _statusBanner.value = "Deleted local GGUF model file."
+        }
+    }
+
+    fun setLlamafileEndpoint(url: String) {
+        viewModelScope.launch {
+            prefsRepository.setLlamafileEndpoint(url)
+            prefsRepository.setIntelligenceMode(IntelligenceMode.LLAMAFILE)
+            _statusBanner.value = "Llamafile endpoint saved & activated."
+        }
+    }
+
+    fun testLlamafileEndpoint(url: String) {
+        viewModelScope.launch {
+            routerClient.testLlamafileConnection(url)
+                .onSuccess { msg -> _statusBanner.value = msg }
+                .onFailure { err ->
+                    _statusBanner.value = "Llamafile unreachable: ${err.message ?: "check server & IP"}"
+                }
+        }
+    }
+
+    fun setHuggingFaceCloudModel(modelId: String) {
+        viewModelScope.launch {
+            prefsRepository.setHuggingFaceCloudModel(modelId)
+            prefsRepository.setIntelligenceMode(IntelligenceMode.HUGGING_FACE)
+            _statusBanner.value = "Hugging Face model set to $modelId."
         }
     }
 
@@ -532,6 +659,10 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
                     mood = currentPrefs.activeMood,
                     persona = currentPrefs.personaStyle,
                     intelligenceMode = currentPrefs.intelligenceMode,
+                    activeLocalModelPath = currentPrefs.activeLocalModelPath,
+                    activeLocalModelName = currentPrefs.activeLocalModelName,
+                    llamafileEndpoint = currentPrefs.llamafileEndpoint,
+                    huggingFaceModelId = currentPrefs.huggingFaceCloudModel,
                     memories = currentPrefs.memories.map { it.text },
                     telemetrySummary = telemetrySummary,
                     onPartialText = { partial ->

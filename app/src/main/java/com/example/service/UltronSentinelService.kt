@@ -25,6 +25,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.ai.LocalGgufManager
 import com.example.ai.ProviderRouterClient
 import com.example.ai.UltronAiRepository
 import com.example.data.ApiKeyVault
@@ -92,7 +93,7 @@ class UltronSentinelService : Service() {
         super.onCreate()
         prefsRepository = UltronPreferencesRepository(this)
         apiKeyVault = ApiKeyVault(this)
-        aiRepository = UltronAiRepository(ProviderRouterClient(apiKeyVault))
+        aiRepository = UltronAiRepository(ProviderRouterClient(apiKeyVault), LocalGgufManager(this))
         commandDispatcher = AndroidCommandDispatcher(this)
         telemetryProvider = DeviceTelemetryProvider(this)
 
@@ -491,6 +492,10 @@ class UltronSentinelService : Service() {
                     mood = prefs.activeMood,
                     persona = prefs.personaStyle,
                     intelligenceMode = prefs.intelligenceMode,
+                    activeLocalModelPath = prefs.activeLocalModelPath,
+                    activeLocalModelName = prefs.activeLocalModelName,
+                    llamafileEndpoint = prefs.llamafileEndpoint,
+                    huggingFaceModelId = prefs.huggingFaceCloudModel,
                     memories = prefs.memories.map { it.text },
                     telemetrySummary = telemetrySummary,
                     onPartialText = {}
