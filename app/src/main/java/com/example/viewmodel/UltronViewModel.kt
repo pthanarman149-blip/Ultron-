@@ -20,6 +20,8 @@ import com.example.ai.LocalGgufManager
 import com.example.ai.ProviderRouterClient
 import com.example.ai.UltronAiRepository
 import com.example.data.ApiKeyVault
+import com.example.data.CerebroDatabase
+import com.example.data.PrometheusPluginManager
 import com.example.data.UltronPreferencesRepository
 import com.example.model.AccentPalette
 import com.example.model.ApiProvider
@@ -27,16 +29,26 @@ import com.example.model.AuditUiState
 import com.example.model.BackgroundStyle
 import com.example.model.CardLook
 import com.example.model.CentrepieceStyle
+import com.example.model.CerebroEdge
+import com.example.model.CerebroEntity
+import com.example.model.CerebroRecallHit
 import com.example.model.ChatMessage
+import com.example.model.ChronosWorkspacePreset
+import com.example.model.DeepVocalProfile
 import com.example.model.DeviceActionProposal
 import com.example.model.DeviceActionType
 import com.example.model.DeviceTelemetry
+import com.example.model.DroneSwarmReport
 import com.example.model.FontLook
 import com.example.model.GgufModelPreset
 import com.example.model.IntelligenceMode
+import com.example.model.IotDeviceNode
 import com.example.model.PersonaStyle
+import com.example.model.PrometheusPlugin
+import com.example.model.PrometheusPluginStep
 import com.example.model.ProtocolGenState
 import com.example.model.ProtocolRoutine
+import com.example.model.TaskAnimationCategory
 import com.example.model.ThemePreset
 import com.example.model.UltronPreferences
 import com.example.model.WorkspaceMood
@@ -45,6 +57,7 @@ import com.example.service.UltronAccessibilityService
 import com.example.service.UltronSentinelService
 import com.example.system.AndroidCommandDispatcher
 import com.example.system.DeviceTelemetryProvider
+import com.example.system.ProjectMinoritySensorManager
 import com.example.system.VoiceAssistantManager
 import com.example.system.VoiceState
 import com.google.firebase.ai.type.Content
@@ -54,6 +67,8 @@ import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -72,11 +87,29 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
     private val localGgufManager = LocalGgufManager(application)
     private val aiRepository = UltronAiRepository(routerClient, localGgufManager)
     private val prefsRepository = UltronPreferencesRepository(application)
+    private val cerebroDb = CerebroDatabase(application)
+    private val prometheusManager = PrometheusPluginManager(application)
     private val telemetryProvider = DeviceTelemetryProvider(application)
     private val commandDispatcher = AndroidCommandDispatcher(application)
 
     private var handsFreeSessionActive = false
     private var suppressNextAutoListen = false
+
+    private val minoritySensorManager = ProjectMinoritySensorManager(
+        context = application,
+        onProximityWaveTrigger = {
+            viewModelScope.launch {
+                _activeTaskCategory.value = TaskAnimationCategory.VOICE_WAVEFORM
+                startVoiceCapture()
+            }
+        },
+        onShakeTrigger = {
+            viewModelScope.launch {
+                _activeTaskCategory.value = TaskAnimationCategory.IOT_GENESIS
+                toggleTorchDirect()
+            }
+        }
+    )
 
     private val voiceManager: VoiceAssistantManager = VoiceAssistantManager(
         context = application,
@@ -150,11 +183,44 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
     private val _protocols = MutableStateFlow(defaultProtocols())
     val protocols: StateFlow<List<ProtocolRoutine>> = _protocols.asStateFlow()
 
+    private val _activeTaskCategory = MutableStateFlow(TaskAnimationCategory.CORE_IDLE)
+    val activeTaskCategory: StateFlow<TaskAnimationCategory> = _activeTaskCategory.asStateFlow()
+
+    val prometheusPlugins: StateFlow<List<PrometheusPlugin>> = prometheusManager.plugins
+
+    private val _cerebroEntities = MutableStateFlow<List<CerebroEntity>>(emptyList())
+    val cerebroEntities: StateFlow<List<CerebroEntity>> = _cerebroEntities.asStateFlow()
+
+    private val _cerebroEdges = MutableStateFlow<List<CerebroEdge>>(emptyList())
+    val cerebroEdges: StateFlow<List<CerebroEdge>> = _cerebroEdges.asStateFlow()
+
+    private val _cerebroRecallHits = MutableStateFlow<List<CerebroRecallHit>>(emptyList())
+    val cerebroRecallHits: StateFlow<List<CerebroRecallHit>> = _cerebroRecallHits.asStateFlow()
+
+    private val _swarmReport = MutableStateFlow<DroneSwarmReport?>(null)
+    val swarmReport: StateFlow<DroneSwarmReport?> = _swarmReport.asStateFlow()
+
+    private val _isSwarmRunning = MutableStateFlow(false)
+    val isSwarmRunning: StateFlow<Boolean> = _isSwarmRunning.asStateFlow()
+
+    val hasProximitySensor: Boolean get() = minoritySensorManager.hasProximitySensor
+    val hasAccelerometer: Boolean get() = minoritySensorManager.hasAccelerometer
+
     private val conversationHistory = mutableListOf<Content>()
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
             _telemetry.value = telemetryProvider.collectSnapshot(_torchEnabled.value)
+            refreshCerebroGraphInternal("")
+        }
+        viewModelScope.launch {
+            preferences.collect { prefs ->
+                voiceManager.updateVocalProfile(prefs.vocalPitch, prefs.vocalRate)
+                minoritySensorManager.configure(
+                    proximity = prefs.minorityProximityEnabled,
+                    shake = prefs.minorityShakeEnabled
+                )
+            }
         }
         viewModelScope.launch {
             UltronSentinelService.backgroundTurns.collect { event ->
@@ -485,11 +551,277 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { prefsRepository.resetAppearanceDefaults() }
     }
 
-    // Memory & Artifacts
+    // Memory & Cerebro SQLite Graph Sync
     fun addMemory(fact: String) {
         viewModelScope.launch {
             prefsRepository.addMemory(fact)
-            _statusBanner.value = "Saved to Memory."
+            withContext(Dispatchers.IO) {
+                cerebroDb.addRecallDocument(fact.take(36), fact, "MEMORY")
+                cerebroDb.upsertEntity(fact.take(28), "MEMORY", fact)
+                cerebroDb.addEdge("ULTRON_CORE", fact.take(28), "REMEMBERS")
+                refreshCerebroGraphInternal("")
+            }
+            _statusBanner.value = "Saved to Memory & Cerebro Graph."
+        }
+    }
+
+    fun setTaskAnimationCategory(category: TaskAnimationCategory) {
+        _activeTaskCategory.value = category
+    }
+
+    fun setDeepVocalProfile(profile: DeepVocalProfile, pitch: Float = profile.pitch, rate: Float = profile.rate) {
+        viewModelScope.launch {
+            _activeTaskCategory.value = TaskAnimationCategory.DEEP_VOCAL_MATRIX
+            prefsRepository.setDeepVocal(profile, pitch, rate)
+            voiceManager.updateVocalProfile(pitch, rate)
+            _statusBanner.value = "Deep-Vocal DSP calibrated: ${profile.label}"
+        }
+    }
+
+    fun testDeepVocalVoice() {
+        _activeTaskCategory.value = TaskAnimationCategory.DEEP_VOCAL_MATRIX
+        val name = preferences.value.personaStyle.label
+        voiceManager.speak("Ultron neural link active in $name mode. Vocal telemetry calibrated and ready for your directive.")
+    }
+
+    fun applyChronosPreset(preset: ChronosWorkspacePreset) {
+        viewModelScope.launch {
+            _activeTaskCategory.value = TaskAnimationCategory.CHRONOS_WARP
+            prefsRepository.setChronosPreset(preset)
+            if (preset.muteMedia) {
+                commandDispatcher.execute(DeviceActionProposal(DeviceActionType.MUTE_MEDIA, "Mute Media"))
+            }
+            if (preset.suggestedBrightnessPercent <= 40) {
+                commandDispatcher.execute(DeviceActionProposal(DeviceActionType.BRIGHTNESS_30, "Brightness 30%"))
+            } else {
+                commandDispatcher.execute(DeviceActionProposal(DeviceActionType.BRIGHTNESS_80, "Brightness 80%"))
+            }
+            _statusBanner.value = "Project Chronos engaged: ${preset.label}."
+        }
+    }
+
+    fun setMinorityGestures(proximity: Boolean, shake: Boolean) {
+        viewModelScope.launch {
+            prefsRepository.setMinorityGestures(proximity, shake)
+            _statusBanner.value = "Project Minority gestures updated."
+        }
+    }
+
+    fun refreshCerebroGraph(query: String = "") {
+        viewModelScope.launch(Dispatchers.IO) {
+            _activeTaskCategory.value = TaskAnimationCategory.CEREBRO_GRAPH
+            refreshCerebroGraphInternal(query)
+        }
+    }
+
+    private fun refreshCerebroGraphInternal(query: String) {
+        _cerebroEntities.value = cerebroDb.listEntities()
+        _cerebroEdges.value = cerebroDb.listEdges()
+        _cerebroRecallHits.value = cerebroDb.searchRecallVector(query)
+    }
+
+    fun addCerebroNodeAndEdge(source: String, relation: String, target: String, note: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _activeTaskCategory.value = TaskAnimationCategory.CEREBRO_GRAPH
+            cerebroDb.upsertEntity(source, "NODE", note.ifBlank { source })
+            if (target.isNotBlank()) {
+                cerebroDb.addEdge(source, target, relation.ifBlank { "RELATED_TO" })
+            }
+            if (note.isNotBlank()) {
+                cerebroDb.addRecallDocument(source, note, "CEREBRO")
+            }
+            refreshCerebroGraphInternal("")
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = "Cerebro graph updated ($source)."
+            }
+        }
+    }
+
+    fun savePrometheusPlugin(
+        name: String,
+        triggerPhrase: String,
+        description: String,
+        actionType: DeviceActionType,
+        parameter: String?
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _activeTaskCategory.value = TaskAnimationCategory.PROMETHEUS_FORGE
+            val plugin = PrometheusPlugin(
+                id = "plugin_${System.currentTimeMillis()}",
+                name = name.trim().ifBlank { "Custom Macro" },
+                triggerPhrase = triggerPhrase.trim().ifBlank { name.trim().lowercase() },
+                description = description.trim().ifBlank { "Hot-reloaded Android plugin macro." },
+                enabled = true,
+                steps = listOf(PrometheusPluginStep(actionType, parameter?.takeIf { it.isNotBlank() })),
+                updatedAtMs = System.currentTimeMillis()
+            )
+            prometheusManager.savePlugin(plugin)
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = "Prometheus forged & hot-reloaded '${plugin.name}'."
+            }
+        }
+    }
+
+    fun togglePrometheusPlugin(id: String) {
+        prometheusManager.togglePlugin(id)
+    }
+
+    fun deletePrometheusPlugin(id: String) {
+        prometheusManager.deletePlugin(id)
+        _statusBanner.value = "Plugin removed."
+    }
+
+    fun reloadPrometheusPlugins() {
+        val count = prometheusManager.reloadFromDisk()
+        _activeTaskCategory.value = TaskAnimationCategory.PROMETHEUS_FORGE
+        _statusBanner.value = "Hot-reloaded $count Prometheus plugins from disk."
+    }
+
+    fun runPrometheusPlugin(plugin: PrometheusPlugin) {
+        viewModelScope.launch {
+            _activeTaskCategory.value = TaskAnimationCategory.PROMETHEUS_FORGE
+            val notes = mutableListOf<String>()
+            for ((idx, step) in plugin.steps.withIndex()) {
+                if (idx > 0) kotlinx.coroutines.delay(500L)
+                val res = runProposalInternal(
+                    DeviceActionProposal(step.actionType, step.actionType.label, step.parameter)
+                )
+                res.resultNote?.let { notes.add(it) }
+            }
+            _statusBanner.value = "${plugin.name}: ${notes.joinToString(" • ").ifBlank { "Executed" }}"
+        }
+    }
+
+    fun upsertIotNode(node: IotDeviceNode) {
+        viewModelScope.launch {
+            _activeTaskCategory.value = TaskAnimationCategory.IOT_GENESIS
+            prefsRepository.upsertIotNode(node)
+            _statusBanner.value = "Genesis IoT node '${node.name}' saved."
+        }
+    }
+
+    fun removeIotNode(id: String) {
+        viewModelScope.launch {
+            prefsRepository.removeIotNode(id)
+            _statusBanner.value = "IoT node deleted."
+        }
+    }
+
+    fun triggerIotNode(node: IotDeviceNode) {
+        viewModelScope.launch {
+            _activeTaskCategory.value = TaskAnimationCategory.IOT_GENESIS
+            val res = routerClient.sendIoTWebhook(node.webhookUrl, node.method, node.payloadJson)
+            val msg = res.getOrElse { it.message ?: "Webhook failed" }
+            prefsRepository.upsertIotNode(node.copy(lastStatus = msg))
+            _statusBanner.value = "${node.name}: $msg"
+        }
+    }
+
+    fun launchWebAutopilot(category: String, query: String) {
+        val q = query.trim().ifBlank { "Ahmedabad to Mumbai" }
+        _activeTaskCategory.value = TaskAnimationCategory.WEB_AUTOPILOT
+        val url = when (category) {
+            "flights" -> "https://www.google.com/travel/flights?q=${android.net.Uri.encode(q)}"
+            "trains" -> "https://www.google.com/search?q=${android.net.Uri.encode("IRCTC trains $q")}"
+            "maps" -> {
+                val res = commandDispatcher.execute(DeviceActionProposal(DeviceActionType.NAVIGATE_TO, "Maps Navigation", q))
+                _statusBanner.value = res.message
+                return
+            }
+            "youtube" -> "https://www.youtube.com/results?search_query=${android.net.Uri.encode(q)}"
+            else -> "https://www.google.com/search?q=${android.net.Uri.encode(q)}"
+        }
+        val res = commandDispatcher.execute(DeviceActionProposal(DeviceActionType.OPEN_URL, "Web Autopilot", url))
+        _statusBanner.value = res.message
+    }
+
+    fun engageSentryLockdown() {
+        viewModelScope.launch {
+            _activeTaskCategory.value = TaskAnimationCategory.SENTRY_PERIMETER
+            commandDispatcher.execute(DeviceActionProposal(DeviceActionType.RINGER_VIBRATE, "Ringer Vibrate"))
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getApplication<Application>().getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? android.os.VibratorManager
+                vm?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getApplication<Application>().getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator?.vibrate(android.os.VibrationEffect.createOneShot(220L, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+            }
+            toggleTorchDirect()
+            val lockRes = commandDispatcher.execute(DeviceActionProposal(DeviceActionType.ACC_LOCK_SCREEN, "Lock Screen"))
+            _statusBanner.value = "Sentry Lockdown: Vibrate armed • ${lockRes.message}"
+        }
+    }
+
+    fun runDroneSwarm(goal: String) {
+        val clean = goal.trim()
+        if (clean.isBlank() || _isSwarmRunning.value) return
+        _isSwarmRunning.value = true
+        _activeTaskCategory.value = TaskAnimationCategory.DRONE_SWARM
+        viewModelScope.launch {
+            try {
+                val prefs = preferences.value
+                val report = coroutineScope {
+                    val plannerDeferred = async(Dispatchers.IO) {
+                        runCatching {
+                            aiRepository.querySwarmAgentReply(
+                                roleDirective = "You are SWARM PLANNER. Break the mission into concrete chronological execution steps.",
+                                userPrompt = clean,
+                                mood = prefs.activeMood,
+                                persona = prefs.personaStyle,
+                                intelligenceMode = prefs.intelligenceMode,
+                                activeLocalModelPath = prefs.activeLocalModelPath,
+                                activeLocalModelName = prefs.activeLocalModelName,
+                                llamafileEndpoint = prefs.llamafileEndpoint,
+                                huggingFaceModelId = prefs.huggingFaceCloudModel
+                            )
+                        }.getOrElse { "Planner offline: ${it.message}" }
+                    }
+                    val analystDeferred = async(Dispatchers.IO) {
+                        runCatching {
+                            aiRepository.querySwarmAgentReply(
+                                roleDirective = "You are SWARM ANALYST. Identify tools, technical constraints, and optimal architecture.",
+                                userPrompt = clean,
+                                mood = prefs.activeMood,
+                                persona = prefs.personaStyle,
+                                intelligenceMode = prefs.intelligenceMode,
+                                activeLocalModelPath = prefs.activeLocalModelPath,
+                                activeLocalModelName = prefs.activeLocalModelName,
+                                llamafileEndpoint = prefs.llamafileEndpoint,
+                                huggingFaceModelId = prefs.huggingFaceCloudModel
+                            )
+                        }.getOrElse { "Analyst offline: ${it.message}" }
+                    }
+                    val criticDeferred = async(Dispatchers.IO) {
+                        runCatching {
+                            aiRepository.querySwarmAgentReply(
+                                roleDirective = "You are SWARM CRITIC. Spot risks, edge cases, and security/performance traps.",
+                                userPrompt = clean,
+                                mood = prefs.activeMood,
+                                persona = prefs.personaStyle,
+                                intelligenceMode = prefs.intelligenceMode,
+                                activeLocalModelPath = prefs.activeLocalModelPath,
+                                activeLocalModelName = prefs.activeLocalModelName,
+                                llamafileEndpoint = prefs.llamafileEndpoint,
+                                huggingFaceModelId = prefs.huggingFaceCloudModel
+                            )
+                        }.getOrElse { "Critic offline: ${it.message}" }
+                    }
+                    DroneSwarmReport(
+                        goal = clean,
+                        plannerOutput = plannerDeferred.await(),
+                        analystOutput = analystDeferred.await(),
+                        criticOutput = criticDeferred.await(),
+                        completedAtMs = System.currentTimeMillis()
+                    )
+                }
+                _swarmReport.value = report
+                _statusBanner.value = "Drone Swarm (3 parallel agents) mission complete."
+            } finally {
+                _isSwarmRunning.value = false
+            }
         }
     }
 
@@ -617,6 +949,30 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         _attachedImage.value = null
         voiceManager.stopSpeaking()
 
+        val matchedPlugin = if (image == null) prometheusManager.matchTrigger(effectivePrompt) else null
+        if (matchedPlugin != null) {
+            _activeTaskCategory.value = TaskAnimationCategory.PROMETHEUS_FORGE
+            val pluginNote = "Executing Prometheus Plugin '${matchedPlugin.name}'..."
+            val userMsg = ChatMessage(
+                id = UUID.randomUUID().toString(),
+                isUser = true,
+                text = effectivePrompt,
+                timestampMs = System.currentTimeMillis()
+            )
+            val botMsg = ChatMessage(
+                id = UUID.randomUUID().toString(),
+                isUser = false,
+                text = pluginNote,
+                providerLabel = "Prometheus Plugin",
+                timestampMs = System.currentTimeMillis()
+            )
+            _messages.value = _messages.value + userMsg + botMsg
+            runPrometheusPlugin(matchedPlugin)
+            if (preferences.value.autoSpeakEnabled) voiceManager.speak(pluginNote)
+            return
+        }
+
+        _activeTaskCategory.value = TaskAnimationCategory.NEURAL_SYNTHESIS
         val userMsg = ChatMessage(
             id = UUID.randomUUID().toString(),
             isUser = true,
@@ -910,7 +1266,9 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        minoritySensorManager.unregisterAll()
         voiceManager.shutdown()
+        cerebroDb.close()
     }
 
     private fun defaultProtocols(): List<ProtocolRoutine> = listOf(

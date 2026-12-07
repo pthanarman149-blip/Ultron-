@@ -2,6 +2,8 @@ package com.example.system
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -39,6 +41,10 @@ class VoiceAssistantManager(
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
     private var consecutiveAudioErrors = 0
+    private var pendingUtterance: String? = null
+    private var currentPitch: Float = 0.80f
+    private var currentSpeechRate: Float = 0.96f
+    private var triedGoogleEngineFallback = false
 
     init {
         mainHandler.post {
@@ -48,26 +54,41 @@ class VoiceAssistantManager(
                 false
             }
             _voiceState.value = _voiceState.value.copy(speechAvailable = available)
-            initTts()
+            initTts(enginePackage = null)
         }
     }
 
-    private fun initTts() {
-        textToSpeech = TextToSpeech(context.applicationContext) { status ->
+    fun updateVocalProfile(pitch: Float, speechRate: Float) {
+        currentPitch = pitch.coerceIn(0.55f, 1.5f)
+        currentSpeechRate = speechRate.coerceIn(0.6f, 1.6f)
+        textToSpeech?.apply {
+            setPitch(currentPitch)
+            setSpeechRate(currentSpeechRate)
+        }
+    }
+
+    private fun initTts(enginePackage: String?) {
+        runCatching { textToSpeech?.shutdown() }
+        val listener = TextToSpeech.OnInitListener { status ->
             if (status == TextToSpeech.SUCCESS) {
                 textToSpeech?.apply {
-                    val indianEnglish = Locale("en", "IN")
-                    val targetLocale = if (isLanguageAvailable(indianEnglish) >= TextToSpeech.LANG_AVAILABLE) {
-                        indianEnglish
-                    } else {
-                        Locale.US
-                    }
-                    language = targetLocale
-                    setPitch(0.92f)
-                    setSpeechRate(1.04f)
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    val candidates = listOf(Locale("en", "IN"), Locale.US, Locale.ENGLISH, Locale.getDefault())
+                    val chosen = candidates.firstOrNull { locale ->
+                        val res = runCatching { isLanguageAvailable(locale) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+                        res >= TextToSpeech.LANG_AVAILABLE
+                    } ?: Locale.getDefault()
+                    runCatching { language = chosen }
+                    setPitch(currentPitch)
+                    setSpeechRate(currentSpeechRate)
                     setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {
-                            _voiceState.value = _voiceState.value.copy(isSpeaking = true)
+                            _voiceState.value = _voiceState.value.copy(isSpeaking = true, statusError = null)
                         }
 
                         override fun onDone(utteranceId: String?) {
@@ -78,13 +99,43 @@ class VoiceAssistantManager(
 
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
-                            _voiceState.value = _voiceState.value.copy(isSpeaking = false)
+                            _voiceState.value = _voiceState.value.copy(
+                                isSpeaking = false,
+                                statusError = "TTS playback failed on current engine."
+                            )
+                            UltronSentinelService.setForegroundMicBusy(false)
+                        }
+
+                        override fun onError(utteranceId: String?, errorCode: Int) {
+                            _voiceState.value = _voiceState.value.copy(
+                                isSpeaking = false,
+                                statusError = "TTS audio error ($errorCode)."
+                            )
                             UltronSentinelService.setForegroundMicBusy(false)
                         }
                     })
                 }
-                _voiceState.value = _voiceState.value.copy(ttsReady = true)
+                _voiceState.value = _voiceState.value.copy(ttsReady = true, statusError = null)
+                val queued = pendingUtterance
+                if (!queued.isNullOrBlank()) {
+                    pendingUtterance = null
+                    speakInternal(queued)
+                }
+            } else if (!triedGoogleEngineFallback && enginePackage == null) {
+                triedGoogleEngineFallback = true
+                mainHandler.post { initTts("com.google.android.tts") }
+            } else {
+                _voiceState.value = _voiceState.value.copy(
+                    ttsReady = false,
+                    statusError = "Android Text-to-Speech engine unavailable. Install Speech Services by Google."
+                )
             }
+        }
+
+        textToSpeech = if (enginePackage != null) {
+            TextToSpeech(context.applicationContext, listener, enginePackage)
+        } else {
+            TextToSpeech(context.applicationContext, listener)
         }
     }
 
@@ -207,18 +258,59 @@ class VoiceAssistantManager(
     }
 
     fun speak(text: String) {
-        val tts = textToSpeech ?: return
-        if (!_voiceState.value.ttsReady) return
         val cleanText = text
-            .replace(Regex("[*`#_~]"), " ")
+            .replace(Regex("[*`#_~\\[\\]]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+            .take(1500)
         if (cleanText.isBlank()) return
+
+        mainHandler.post {
+            if (!_voiceState.value.ttsReady || textToSpeech == null) {
+                pendingUtterance = cleanText
+                if (textToSpeech == null) {
+                    triedGoogleEngineFallback = false
+                    initTts(null)
+                }
+                return@post
+            }
+            speakInternal(cleanText)
+        }
+    }
+
+    private fun speakInternal(cleanText: String) {
+        val tts = textToSpeech ?: return
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val mediaVol = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 5
+        if (mediaVol == 0) {
+            _voiceState.value = _voiceState.value.copy(
+                statusError = "Media volume is 0 — increase phone volume to hear Ultron."
+            )
+        }
+
         UltronSentinelService.setForegroundMicBusy(true)
-        tts.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
+        tts.setPitch(currentPitch)
+        tts.setSpeechRate(currentSpeechRate)
+        val params = Bundle().apply {
+            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+        }
+        val result = tts.speak(cleanText, TextToSpeech.QUEUE_FLUSH, params, UUID.randomUUID().toString())
+        if (result == TextToSpeech.ERROR) {
+            UltronSentinelService.setForegroundMicBusy(false)
+            _voiceState.value = _voiceState.value.copy(
+                isSpeaking = false,
+                ttsReady = false,
+                statusError = "Reinitializing TTS voice engine..."
+            )
+            pendingUtterance = cleanText
+            initTts(if (!triedGoogleEngineFallback) "com.google.android.tts" else null)
+            triedGoogleEngineFallback = true
+        }
     }
 
     fun stopSpeaking() {
+        pendingUtterance = null
         try {
             textToSpeech?.stop()
         } catch (_: Exception) {
@@ -232,6 +324,7 @@ class VoiceAssistantManager(
     }
 
     fun shutdown() {
+        pendingUtterance = null
         mainHandler.removeCallbacksAndMessages(null)
         UltronSentinelService.setForegroundMicBusy(false)
         try {

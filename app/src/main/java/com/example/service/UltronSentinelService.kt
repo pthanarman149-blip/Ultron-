@@ -179,14 +179,18 @@ class UltronSentinelService : Service() {
         textToSpeech = TextToSpeech(applicationContext) { code ->
             if (code == TextToSpeech.SUCCESS) {
                 textToSpeech?.apply {
-                    val indianEnglish = Locale("en", "IN")
-                    language = if (isLanguageAvailable(indianEnglish) >= TextToSpeech.LANG_AVAILABLE) {
-                        indianEnglish
-                    } else {
-                        Locale.US
-                    }
-                    setPitch(0.92f)
-                    setSpeechRate(1.04f)
+                    setAudioAttributes(
+                        android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    val candidates = listOf(Locale("en", "IN"), Locale.US, Locale.ENGLISH, Locale.getDefault())
+                    language = candidates.firstOrNull { locale ->
+                        runCatching { isLanguageAvailable(locale) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED) >= TextToSpeech.LANG_AVAILABLE
+                    } ?: Locale.getDefault()
+                    setPitch(0.80f)
+                    setSpeechRate(0.96f)
                     setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {
                             isTtsSpeaking = true
@@ -212,10 +216,14 @@ class UltronSentinelService : Service() {
 
     private fun speak(text: String) {
         if (!ttsReady) return
-        val clean = text.replace(Regex("[*`#_~]"), " ").replace(Regex("\\s+"), " ").trim()
+        val clean = text.replace(Regex("[*`#_~\\[\\]]"), " ").replace(Regex("\\s+"), " ").trim()
         if (clean.isNotBlank()) {
             isTtsSpeaking = true
-            textToSpeech?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
+            val params = Bundle().apply {
+                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, android.media.AudioManager.STREAM_MUSIC)
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+            }
+            textToSpeech?.speak(clean, TextToSpeech.QUEUE_FLUSH, params, UUID.randomUUID().toString())
         }
     }
 

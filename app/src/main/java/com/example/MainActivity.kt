@@ -68,12 +68,14 @@ import com.example.ui.screens.SecuritySentryScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SkillsScreen
 import com.example.ui.screens.UltronMenuSheet
+import com.example.ui.screens.UltronProjectsScreen
 import com.example.ui.screens.WorkspaceProtocolsScreen
 import com.example.ui.theme.UltronTheme
 import com.example.viewmodel.UltronViewModel
 
 const val ROUTE_HOME = "home"
 const val ROUTE_CHAT = "chat"
+const val ROUTE_ULTRON_MATRIX = "ultron_matrix"
 const val ROUTE_MEMORY = "memory"
 const val ROUTE_SKILLS = "skills"
 const val ROUTE_IDEAS = "ideas"
@@ -154,6 +156,13 @@ fun UltronAppRoot(
     val protocolGenState by viewModel.protocolGenState.collectAsStateWithLifecycle()
     val auditState by viewModel.auditState.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
+    val activeTaskCategory by viewModel.activeTaskCategory.collectAsStateWithLifecycle()
+    val cerebroEntities by viewModel.cerebroEntities.collectAsStateWithLifecycle()
+    val cerebroEdges by viewModel.cerebroEdges.collectAsStateWithLifecycle()
+    val cerebroRecallHits by viewModel.cerebroRecallHits.collectAsStateWithLifecycle()
+    val prometheusPlugins by viewModel.prometheusPlugins.collectAsStateWithLifecycle()
+    val swarmReport by viewModel.swarmReport.collectAsStateWithLifecycle()
+    val isSwarmRunning by viewModel.isSwarmRunning.collectAsStateWithLifecycle()
 
     LaunchedEffect(launchVoiceRequested) {
         if (launchVoiceRequested) {
@@ -272,11 +281,13 @@ fun UltronAppRoot(
                                         accessibilityConnected = accessibilityConnected,
                                         isGenerating = isGenerating,
                                         torchEnabled = torchEnabled,
+                                        activeTaskCategory = activeTaskCategory,
                                         protocols = protocols,
                                         attachedImage = attachedImage,
                                         onOpenMenu = { showMenuSheet = true },
                                         onOpenSettings = { navigateTo(ROUTE_SETTINGS) },
                                         onOpenChat = { navigateTo(ROUTE_CHAT) },
+                                        onOpenMatrix = { navigateTo(ROUTE_ULTRON_MATRIX) },
                                         onToggleAutoSpeak = viewModel::toggleAutoSpeak,
                                         onToggleHandsFree = {
                                             viewModel.setHandsFreeContinuous(!preferences.handsFreeContinuousEnabled)
@@ -323,6 +334,42 @@ fun UltronAppRoot(
                                         onSaveArtifact = viewModel::saveArtifact,
                                         onOpenApiKeys = { pushSubRoute(ROUTE_API_KEYS) },
                                         onOpenLocalModels = { pushSubRoute(ROUTE_LOCAL_MODELS) }
+                                    )
+                                }
+
+                                composable(ROUTE_ULTRON_MATRIX) {
+                                    UltronProjectsScreen(
+                                        preferences = preferences,
+                                        telemetry = telemetry,
+                                        activeTaskCategory = activeTaskCategory,
+                                        cerebroEntities = cerebroEntities,
+                                        cerebroEdges = cerebroEdges,
+                                        cerebroHits = cerebroRecallHits,
+                                        plugins = prometheusPlugins,
+                                        swarmReport = swarmReport,
+                                        isSwarmRunning = isSwarmRunning,
+                                        hasProximitySensor = viewModel.hasProximitySensor,
+                                        hasAccelerometer = viewModel.hasAccelerometer,
+                                        onSelectTaskCategory = viewModel::setTaskAnimationCategory,
+                                        onSearchCerebro = viewModel::refreshCerebroGraph,
+                                        onAddCerebroLink = viewModel::addCerebroNodeAndEdge,
+                                        onApplyChronosPreset = viewModel::applyChronosPreset,
+                                        onSetDeepVocal = viewModel::setDeepVocalProfile,
+                                        onTestDeepVocal = viewModel::testDeepVocalVoice,
+                                        onSavePlugin = viewModel::savePrometheusPlugin,
+                                        onTogglePlugin = viewModel::togglePrometheusPlugin,
+                                        onDeletePlugin = viewModel::deletePrometheusPlugin,
+                                        onReloadPlugins = viewModel::reloadPrometheusPlugins,
+                                        onRunPlugin = viewModel::runPrometheusPlugin,
+                                        onRunSwarm = viewModel::runDroneSwarm,
+                                        onUpsertIotNode = viewModel::upsertIotNode,
+                                        onDeleteIotNode = viewModel::removeIotNode,
+                                        onTriggerIotNode = viewModel::triggerIotNode,
+                                        onSetMinorityGestures = viewModel::setMinorityGestures,
+                                        onLaunchAutopilot = viewModel::launchWebAutopilot,
+                                        onEngageSentryLockdown = viewModel::engageSentryLockdown,
+                                        onExecuteQuickAction = { viewModel.executeQuickAction(it) },
+                                        onClose = { navController.popBackStack() }
                                     )
                                 }
 
@@ -425,6 +472,7 @@ fun UltronAppRoot(
                                         onToggleHandsFree = viewModel::setHandsFreeContinuous,
                                         onToggleStartOnBoot = viewModel::setStartOnBootEnabled,
                                         onToggleSpokenReplies = viewModel::toggleAutoSpeak,
+                                        onTestVoice = viewModel::testDeepVocalVoice,
                                         onSelectIntelligenceMode = viewModel::setIntelligenceMode,
                                         onSelectPersona = viewModel::setPersona,
                                         onSelectMood = viewModel::setMood,
@@ -483,6 +531,7 @@ fun UltronAppRoot(
                         showMenuSheet = false
                         val route = when (dest) {
                             MenuDestination.CHAT -> ROUTE_CHAT
+                            MenuDestination.ULTRON_MATRIX -> ROUTE_ULTRON_MATRIX
                             MenuDestination.MEMORY -> ROUTE_MEMORY
                             MenuDestination.SKILLS -> ROUTE_SKILLS
                             MenuDestination.IDEAS -> ROUTE_IDEAS

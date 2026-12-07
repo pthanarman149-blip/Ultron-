@@ -100,6 +100,7 @@ fun SettingsScreen(
     onToggleHandsFree: (Boolean) -> Unit,
     onToggleStartOnBoot: (Boolean) -> Unit,
     onToggleSpokenReplies: () -> Unit,
+    onTestVoice: () -> Unit = {},
     onSelectIntelligenceMode: (IntelligenceMode) -> Unit,
     onSelectPersona: (PersonaStyle) -> Unit,
     onSelectMood: (WorkspaceMood) -> Unit,
@@ -615,6 +616,14 @@ fun SettingsScreen(
                     checked = preferences.autoSpeakEnabled,
                     onCheckedChange = { onToggleSpokenReplies() }
                 )
+                OutlinedButton(
+                    onClick = onTestVoice,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_test_voice_button")
+                ) {
+                    Text("Test Deep-Vocal Voice Output")
+                }
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }

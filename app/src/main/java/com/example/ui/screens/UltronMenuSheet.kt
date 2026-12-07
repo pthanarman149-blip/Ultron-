@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 
 enum class MenuDestination {
     CHAT,
+    ULTRON_MATRIX,
     MEMORY,
     SKILLS,
     IDEAS,
@@ -99,6 +100,13 @@ fun UltronMenuSheet(
                 subtitle = null,
                 onClick = { onSelectDestination(MenuDestination.CHAT) },
                 testTag = "menu_chat"
+            )
+            MenuRow(
+                icon = Icons.Outlined.AutoAwesome,
+                title = "Ultron Matrix (9 Projects)",
+                subtitle = "Cerebro Graph, Chronos, Deep-Vocal, Prometheus, Swarm & IoT",
+                onClick = { onSelectDestination(MenuDestination.ULTRON_MATRIX) },
+                testTag = "menu_ultron_matrix"
             )
             MenuRow(
                 icon = Icons.Outlined.Psychology,

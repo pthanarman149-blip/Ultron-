@@ -134,9 +134,25 @@ class ProviderRouterClient(private val vault: ApiKeyVault) {
 
     suspend fun queryGoogleGeminiWithKey(
         systemPrompt: String,
-        userPrompt: String
+        userPrompt: String,
+        attachedImage: android.graphics.Bitmap? = null
     ): ProviderChatResult? = withContext(Dispatchers.IO) {
         val apiKey = vault.nextKey(ApiProvider.GOOGLE_GEMINI) ?: return@withContext null
+
+        val userParts = JSONArray().apply {
+            if (attachedImage != null) {
+                val stream = java.io.ByteArrayOutputStream()
+                attachedImage.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, stream)
+                val base64 = android.util.Base64.encodeToString(stream.toByteArray(), android.util.Base64.NO_WRAP)
+                put(JSONObject().apply {
+                    put("inlineData", JSONObject().apply {
+                        put("mimeType", "image/jpeg")
+                        put("data", base64)
+                    })
+                })
+            }
+            put(JSONObject().apply { put("text", userPrompt) })
+        }
 
         val bodyJson = JSONObject().apply {
             put(
@@ -152,34 +168,74 @@ class ProviderRouterClient(private val vault: ApiKeyVault) {
                 JSONArray().apply {
                     put(JSONObject().apply {
                         put("role", "user")
-                        put("parts", JSONArray().apply {
-                            put(JSONObject().apply { put("text", userPrompt) })
-                        })
+                        put("parts", userParts)
                     })
                 }
             )
         }
 
-        val request = Request.Builder()
-            .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey")
-            .header("Content-Type", "application/json")
-            .post(bodyJson.toString().toRequestBody(jsonMediaType))
-            .build()
+        val candidateModels = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-4-hydrogen",
+            "gemini-2.5-flash-lite"
+        )
+        var lastError: IllegalStateException? = null
+        val payloadBytes = bodyJson.toString().toRequestBody(jsonMediaType)
 
-        client.newCall(request).execute().use { response ->
-            val raw = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw IllegalStateException("Google Gemini API ${response.code}: ${extractErrorMessage(raw)}")
+        for (modelId in candidateModels) {
+            val request = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey")
+                .header("Content-Type", "application/json")
+                .post(payloadBytes)
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val err = IllegalStateException("Google Gemini ($modelId) API ${response.code}: ${extractErrorMessage(raw)}")
+                    lastError = err
+                    if (response.code == 404) {
+                        return@use
+                    }
+                    throw err
+                }
+                val parsed = JSONObject(raw)
+                val text = parsed.optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                    ?.optJSONObject(0)
+                    ?.optString("text")
+                    .orEmpty()
+                if (text.isNotBlank()) {
+                    return@withContext ProviderChatResult("Gemini · $modelId", text)
+                }
             }
-            val parsed = JSONObject(raw)
-            val text = parsed.optJSONArray("candidates")
-                ?.optJSONObject(0)
-                ?.optJSONObject("content")
-                ?.optJSONArray("parts")
-                ?.optJSONObject(0)
-                ?.optString("text")
-                .orEmpty()
-            if (text.isBlank()) null else ProviderChatResult("Google Gemini (User Key)", text)
+        }
+        if (lastError != null) throw lastError!!
+        null
+    }
+
+    suspend fun sendIoTWebhook(endpointUrl: String, method: String = "POST", payloadJson: String? = null): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = endpointUrl.trim()
+            require(url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
+                "Enter a valid http:// or https:// LAN/IoT webhook URL."
+            }
+            val builder = Request.Builder().url(url)
+            if (method.equals("GET", ignoreCase = true)) {
+                builder.get()
+            } else {
+                val body = (payloadJson?.takeIf { it.isNotBlank() } ?: """{"source":"ultron_android","action":"toggle"}""")
+                    .toRequestBody(jsonMediaType)
+                builder.post(body)
+            }
+            client.newCall(builder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("IoT node responded HTTP ${resp.code}")
+                }
+                "Node triggered (HTTP ${resp.code})"
+            }
         }
     }
 

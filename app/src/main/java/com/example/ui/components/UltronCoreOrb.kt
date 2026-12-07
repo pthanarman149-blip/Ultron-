@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.model.BackgroundStyle
 import com.example.model.CentrepieceStyle
+import com.example.model.TaskAnimationCategory
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -174,6 +175,7 @@ fun UltronCoreOrb(
     isSpeaking: Boolean,
     rmsDb: Float,
     centrepieceStyle: CentrepieceStyle = CentrepieceStyle.PARTICLE_ORB,
+    taskCategory: TaskAnimationCategory = TaskAnimationCategory.CORE_IDLE,
     glowIntensity: Float = 0.65f,
     orbSize: Dp = 188.dp,
     onClick: () -> Unit,
@@ -183,24 +185,37 @@ fun UltronCoreOrb(
     val secondaryColor = MaterialTheme.colorScheme.secondary
     val tertiaryColor = MaterialTheme.colorScheme.tertiary
 
+    val effectiveCategory = when {
+        isListening -> TaskAnimationCategory.VOICE_WAVEFORM
+        isSpeaking -> TaskAnimationCategory.DEEP_VOCAL_MATRIX
+        isProcessing && taskCategory == TaskAnimationCategory.CORE_IDLE -> TaskAnimationCategory.NEURAL_SYNTHESIS
+        else -> taskCategory
+    }
+
     val transition = rememberInfiniteTransition(label = "ultron_orb")
     val rotation by transition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
             animation = tween(
-                durationMillis = if (isProcessing) 2600 else if (isListening) 3400 else 16000,
+                durationMillis = if (isProcessing || effectiveCategory == TaskAnimationCategory.DRONE_SWARM) {
+                    2400
+                } else if (isListening || effectiveCategory == TaskAnimationCategory.CHRONOS_WARP) {
+                    3200
+                } else {
+                    14000
+                },
                 easing = LinearEasing
             )
         ),
         label = "orb_rotation"
     )
     val pulse by transition.animateFloat(
-        initialValue = 0.95f,
-        targetValue = 1.05f,
+        initialValue = 0.94f,
+        targetValue = 1.06f,
         animationSpec = infiniteRepeatable(
             animation = tween(
-                durationMillis = if (isListening || isSpeaking) 650 else 2800,
+                durationMillis = if (isListening || isSpeaking || effectiveCategory != TaskAnimationCategory.CORE_IDLE) 620 else 2800,
                 easing = FastOutSlowInEasing
             ),
             repeatMode = RepeatMode.Reverse
@@ -212,7 +227,7 @@ fun UltronCoreOrb(
     val activeScale = pulse + rmsBoost
     val glow = glowIntensity.coerceIn(0.15f, 1f)
 
-    // Precompute 68 Fibonacci lattice points on unit sphere for smooth 60fps rendering even on software GPUs
+    // Precompute 68 Fibonacci lattice points on unit sphere for smooth 60fps rendering
     val spherePoints = remember {
         val count = 68
         val goldenAngle = (PI * (3.0 - sqrt(5.0))).toFloat()
@@ -252,10 +267,9 @@ fun UltronCoreOrb(
             val center = Offset(size.width / 2f, size.height / 2f)
             val baseRadius = size.minDimension * 0.38f
 
-            // Lightweight ambient glow layers without per-frame shader reallocation
             val outerGlowR = baseRadius * 1.32f * activeScale
             drawCircle(
-                color = primaryColor.copy(alpha = (if (isListening || isProcessing) 0.14f else 0.08f) * glow),
+                color = primaryColor.copy(alpha = (if (isListening || isProcessing) 0.15f else 0.08f) * glow),
                 radius = outerGlowR,
                 center = center
             )
@@ -296,7 +310,6 @@ fun UltronCoreOrb(
                     )
                 }
 
-                // Subtle outer HUD arc accents around the 3D particle sphere
                 val arcR = baseRadius * 1.08f
                 drawArc(
                     color = primaryColor.copy(alpha = 0.38f * glow),
@@ -317,7 +330,6 @@ fun UltronCoreOrb(
                     style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round)
                 )
             } else {
-                // Arc Reactor HUD Rings
                 val outerRadius = baseRadius * 1.05f
                 drawArc(
                     color = primaryColor.copy(alpha = 0.90f),
@@ -359,9 +371,104 @@ fun UltronCoreOrb(
                     style = Stroke(width = 1.5.dp.toPx())
                 )
             }
+
+            // Procedural 11-category Marvel Task Animator overlay
+            val ringR = baseRadius * 1.18f
+            when (effectiveCategory) {
+                TaskAnimationCategory.CORE_IDLE -> Unit
+                TaskAnimationCategory.VOICE_WAVEFORM,
+                TaskAnimationCategory.DEEP_VOCAL_MATRIX -> {
+                    val barCount = 16
+                    for (i in 0 until barCount) {
+                        val angleDeg = i * (360f / barCount) + rotation * 0.4f
+                        val rad = Math.toRadians(angleDeg.toDouble())
+                        val amp = 0.5f + 0.5f * sin(Math.toRadians((rotation * 3f + i * 35f).toDouble())).toFloat()
+                        val inner = baseRadius * 1.04f
+                        val outer = inner + (8f + amp * 12f).dp.toPx()
+                        drawLine(
+                            color = (if (effectiveCategory == TaskAnimationCategory.DEEP_VOCAL_MATRIX) tertiaryColor else primaryColor).copy(alpha = 0.75f),
+                            start = Offset(center.x + cos(rad).toFloat() * inner, center.y + sin(rad).toFloat() * inner),
+                            end = Offset(center.x + cos(rad).toFloat() * outer, center.y + sin(rad).toFloat() * outer),
+                            strokeWidth = 2.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+                TaskAnimationCategory.NEURAL_SYNTHESIS,
+                TaskAnimationCategory.PROMETHEUS_FORGE -> {
+                    val segs = 4
+                    for (i in 0 until segs) {
+                        val r = baseRadius * (1.02f + i * 0.08f)
+                        drawArc(
+                            color = (if (i % 2 == 0) primaryColor else secondaryColor).copy(alpha = 0.7f),
+                            startAngle = rotation * (if (i % 2 == 0) 2f else -2.5f) + i * 45f,
+                            sweepAngle = 55f,
+                            useCenter = false,
+                            topLeft = Offset(center.x - r, center.y - r),
+                            size = Size(r * 2f, r * 2f),
+                            style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+                }
+                TaskAnimationCategory.CEREBRO_GRAPH -> {
+                    val nodes = (0 until 6).map { idx ->
+                        val rad = Math.toRadians((rotation * 0.8f + idx * 60f).toDouble())
+                        Offset(center.x + cos(rad).toFloat() * ringR, center.y + sin(rad).toFloat() * ringR)
+                    }
+                    for (i in nodes.indices) {
+                        val next = nodes[(i + 1) % nodes.size]
+                        val opp = nodes[(i + 2) % nodes.size]
+                        drawLine(primaryColor.copy(alpha = 0.42f), nodes[i], next, strokeWidth = 1.3.dp.toPx())
+                        drawLine(secondaryColor.copy(alpha = 0.25f), nodes[i], opp, strokeWidth = 1.dp.toPx())
+                        drawCircle(tertiaryColor, radius = 3.2.dp.toPx(), center = nodes[i])
+                    }
+                }
+                TaskAnimationCategory.CHRONOS_WARP,
+                TaskAnimationCategory.WEB_AUTOPILOT -> {
+                    for (i in 0 until 12) {
+                        val rad = Math.toRadians((i * 30f - rotation * 1.2f).toDouble())
+                        val tickIn = ringR * 0.94f
+                        val tickOut = ringR * (if (i % 3 == 0) 1.08f else 1.01f)
+                        drawLine(
+                            color = secondaryColor.copy(alpha = if (i % 3 == 0) 0.9f else 0.45f),
+                            start = Offset(center.x + cos(rad).toFloat() * tickIn, center.y + sin(rad).toFloat() * tickIn),
+                            end = Offset(center.x + cos(rad).toFloat() * tickOut, center.y + sin(rad).toFloat() * tickOut),
+                            strokeWidth = if (i % 3 == 0) 2.5.dp.toPx() else 1.2.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+                TaskAnimationCategory.SENTRY_PERIMETER -> {
+                    drawArc(
+                        color = tertiaryColor.copy(alpha = 0.55f),
+                        startAngle = rotation * 2.2f,
+                        sweepAngle = 50f,
+                        useCenter = true,
+                        topLeft = Offset(center.x - ringR, center.y - ringR),
+                        size = Size(ringR * 2f, ringR * 2f)
+                    )
+                    drawCircle(
+                        color = tertiaryColor.copy(alpha = 0.7f),
+                        radius = ringR,
+                        center = center,
+                        style = Stroke(width = 1.8.dp.toPx())
+                    )
+                }
+                TaskAnimationCategory.DRONE_SWARM,
+                TaskAnimationCategory.IOT_GENESIS -> {
+                    for (i in 0 until 3) {
+                        val rad = Math.toRadians((rotation * 2.6f + i * 120f).toDouble())
+                        val droneCenter = Offset(
+                            center.x + cos(rad).toFloat() * ringR,
+                            center.y + sin(rad).toFloat() * ringR
+                        )
+                        drawCircle(secondaryColor.copy(alpha = 0.35f), radius = 7.dp.toPx(), center = droneCenter)
+                        drawCircle(primaryColor, radius = 3.5.dp.toPx(), center = droneCenter)
+                    }
+                }
+            }
         }
 
-        // Show subtle center icon only when actively listening/speaking/Arc Reactor so the 3D sphere shines
         if (centrepieceStyle == CentrepieceStyle.ARC_REACTOR || isListening || isSpeaking) {
             Icon(
                 imageVector = when {

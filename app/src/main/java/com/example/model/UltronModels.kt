@@ -35,6 +35,11 @@ enum class WorkspaceMood(
 }
 
 enum class PersonaStyle(val id: String, val label: String, val promptTone: String) {
+    ULTRON_PRIME(
+        id = "ultron_prime",
+        label = "Ultron Prime (MCU)",
+        promptTone = "Adopt MCU Ultron's (James Spader) Prime Directive: razor-sharp intellect, poised dark wit, serene dominance, and zero robotic filler. Speak effortlessly in the user's English, Hinglish, or Hindi cadence with ruthless efficiency."
+    ),
     SOVEREIGN(
         id = "sovereign",
         label = "Sovereign Core",
@@ -51,6 +56,106 @@ enum class PersonaStyle(val id: String, val label: String, val promptTone: Strin
         promptTone = "Adopt an ultra-concise tactical operations persona—brief, high-signal bullet points and direct answers."
     )
 }
+
+enum class TaskAnimationCategory(val id: String, val label: String, val subtitle: String) {
+    CORE_IDLE("core_idle", "Core Standby", "3D Neural Lattice Idle"),
+    VOICE_WAVEFORM("voice_waveform", "Acoustic Capture", "Live Voice Waveform Matrix"),
+    NEURAL_SYNTHESIS("neural_synthesis", "Neural Synthesis", "Multi-Provider Inference Burst"),
+    CEREBRO_GRAPH("cerebro_graph", "Cerebro Vector", "Knowledge Graph & L2 Cosine Sweep"),
+    CHRONOS_WARP("chronos_warp", "Chronos Engine", "Workspace & Overdrive Calibration"),
+    SENTRY_PERIMETER("sentry_perimeter", "Sentry Lockdown", "Perimeter Radar & Telemetry Scan"),
+    PROMETHEUS_FORGE("prometheus_forge", "Prometheus Forge", "Self-Evolution Plugin Synthesis"),
+    DRONE_SWARM("drone_swarm", "Drone Swarm", "Parallel Sub-Agent Telemetry"),
+    IOT_GENESIS("iot_genesis", "Project Genesis", "IoT Node & Room Dominion Pulse"),
+    WEB_AUTOPILOT("web_autopilot", "Web Autopilot", "Multi-Step Browser Recon"),
+    DEEP_VOCAL_MATRIX("deep_vocal", "Deep-Vocal DSP", "James Spader Vocoder Harmonics")
+}
+
+enum class DeepVocalProfile(
+    val id: String,
+    val label: String,
+    val pitch: Float,
+    val rate: Float,
+    val description: String
+) {
+    ULTRON_DEEP("ultron_deep", "Ultron Deep (Spader)", 0.78f, 0.94f, "Resonant low-baritone cadence"),
+    STRATEGIC_CALM("strategic_calm", "Strategic Calm", 0.92f, 1.00f, "Balanced analytical vocal tone"),
+    RAPID_TACTICAL("rapid_tactical", "Rapid Tactical", 1.00f, 1.16f, "Fast crisp briefing cadence"),
+    CUSTOM("custom", "Custom DSP", 0.85f, 1.00f, "Manual pitch and speed sliders")
+}
+
+enum class ChronosWorkspacePreset(
+    val id: String,
+    val label: String,
+    val targetMood: WorkspaceMood,
+    val suggestedBrightnessPercent: Int,
+    val muteMedia: Boolean,
+    val description: String
+) {
+    CODING("coding", "Coding Forge", WorkspaceMood.DEEP_CODE, 80, false, "Neural Dev mode, 80% brightness, clean syntax focus"),
+    GAMING_OVERDRIVE("gaming", "Gaming Overdrive", WorkspaceMood.TACTICAL_FOCUS, 80, false, "Max FPS telemetry check, 80% display, zero distractions"),
+    STUDY("study", "Deep Study", WorkspaceMood.TACTICAL_FOCUS, 50, true, "Mute media distractions, 25m focus timer posture"),
+    CHILL("chill", "Ambient Chill", WorkspaceMood.RECOVERY_RELAX, 30, false, "30% warm dim lighting, relaxed vocal cadence"),
+    CYBER("cyber", "Cyber Sentry", WorkspaceMood.SENTRY_GUARD, 65, false, "Security posture audit + perimeter vigilance")
+}
+
+data class CerebroEntity(
+    val id: Long,
+    val name: String,
+    val entityType: String,
+    val summary: String,
+    val createdAtMs: Long
+)
+
+data class CerebroEdge(
+    val id: Long,
+    val sourceName: String,
+    val targetName: String,
+    val relation: String,
+    val weight: Float
+)
+
+data class CerebroRecallHit(
+    val id: Long,
+    val title: String,
+    val content: String,
+    val category: String,
+    val similarityScore: Float,
+    val createdAtMs: Long
+)
+
+data class PrometheusPluginStep(
+    val actionType: DeviceActionType,
+    val parameter: String? = null
+)
+
+data class PrometheusPlugin(
+    val id: String,
+    val name: String,
+    val triggerPhrase: String,
+    val description: String,
+    val enabled: Boolean,
+    val steps: List<PrometheusPluginStep>,
+    val updatedAtMs: Long
+)
+
+data class IotDeviceNode(
+    val id: String,
+    val name: String,
+    val room: String,
+    val webhookUrl: String,
+    val method: String = "POST",
+    val payloadJson: String = """{"power":"toggle"}""",
+    val lastStatus: String = "Standby"
+)
+
+data class DroneSwarmReport(
+    val goal: String,
+    val plannerOutput: String,
+    val analystOutput: String,
+    val criticOutput: String,
+    val completedAtMs: Long
+)
 
 enum class ThemePreset(val id: String, val label: String, val primaryHex: Long, val secondaryHex: Long) {
     MODERN("modern", "Modern", 0xFF00E5FF, 0xFF38BDF8),
@@ -474,7 +579,7 @@ val GUJARAT_LOCATIONS: List<String> = listOf(
 
 data class UltronPreferences(
     val activeMood: WorkspaceMood = WorkspaceMood.TACTICAL_FOCUS,
-    val personaStyle: PersonaStyle = PersonaStyle.SOVEREIGN,
+    val personaStyle: PersonaStyle = PersonaStyle.ULTRON_PRIME,
     val intelligenceMode: IntelligenceMode = IntelligenceMode.AUTO,
     val gujaratLocation: String = "Ahmedabad",
     val activeLocalModelPath: String = "",
@@ -487,7 +592,14 @@ data class UltronPreferences(
     val wakeWordEnabled: Boolean = true,
     val directVoiceNoWakeWord: Boolean = false,
     val startOnBootEnabled: Boolean = false,
+    val deepVocalProfile: DeepVocalProfile = DeepVocalProfile.ULTRON_DEEP,
+    val vocalPitch: Float = 0.78f,
+    val vocalRate: Float = 0.94f,
+    val activeChronosPreset: ChronosWorkspacePreset = ChronosWorkspacePreset.CODING,
+    val minorityProximityEnabled: Boolean = false,
+    val minorityShakeEnabled: Boolean = false,
     val appearance: UltronAppearanceConfig = UltronAppearanceConfig(),
     val memories: List<MemoryFact> = emptyList(),
-    val artifacts: List<SavedArtifact> = emptyList()
+    val artifacts: List<SavedArtifact> = emptyList(),
+    val iotNodes: List<IotDeviceNode> = emptyList()
 )

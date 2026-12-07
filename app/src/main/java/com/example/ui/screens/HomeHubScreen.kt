@@ -97,6 +97,7 @@ import com.example.model.CardLook
 import com.example.model.DeviceActionType
 import com.example.model.GUJARAT_LOCATIONS
 import com.example.model.ProtocolRoutine
+import com.example.model.TaskAnimationCategory
 import com.example.model.UltronPreferences
 import com.example.service.SentinelStatus
 import com.example.system.VoiceState
@@ -116,11 +117,13 @@ fun HomeHubScreen(
     accessibilityConnected: Boolean,
     isGenerating: Boolean,
     torchEnabled: Boolean,
+    activeTaskCategory: TaskAnimationCategory = TaskAnimationCategory.CORE_IDLE,
     protocols: List<ProtocolRoutine>,
     attachedImage: android.graphics.Bitmap?,
     onOpenMenu: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenChat: () -> Unit,
+    onOpenMatrix: () -> Unit = {},
     onToggleAutoSpeak: () -> Unit,
     onToggleHandsFree: () -> Unit,
     onEnableAccessibility: () -> Unit,
@@ -375,6 +378,7 @@ fun HomeHubScreen(
                             isSpeaking = voiceState.isSpeaking,
                             rmsDb = voiceState.rmsDb,
                             centrepieceStyle = preferences.appearance.centrepiece,
+                            taskCategory = activeTaskCategory,
                             glowIntensity = preferences.appearance.glowIntensity,
                             orbSize = 186.dp,
                             onClick = triggerVoice
@@ -549,6 +553,16 @@ fun HomeHubScreen(
                     borderStroke = borderStroke,
                     onClick = { onQuickAction(DeviceActionType.OPEN_CAMERA) },
                     testTag = "hub_camera_card"
+                )
+            }
+
+            item {
+                HubActionRowCard(
+                    icon = Icons.Filled.PlayArrow,
+                    title = "Ultron Matrix (Cerebro • Swarm • Deep-Vocal)",
+                    borderStroke = borderStroke,
+                    onClick = onOpenMatrix,
+                    testTag = "hub_ultron_matrix_card"
                 )
             }
         }

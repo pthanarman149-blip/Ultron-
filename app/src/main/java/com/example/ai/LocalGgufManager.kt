@@ -15,14 +15,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.nehuatl.llamacpp.LlamaHelper
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 data class LocalGgufFileInfo(
     val fileName: String,
@@ -48,14 +52,22 @@ sealed interface LocalEngineState {
     data class Error(val message: String) : LocalEngineState
 }
 
+private class ActivePrediction(
+    val deferred: CompletableDeferred<String> = CompletableDeferred(),
+    val onPartialText: (String) -> Unit
+) {
+    val buffer = StringBuilder()
+}
+
 class LocalGgufManager(context: Context) {
 
     private val appContext = context.applicationContext
     private val modelsDir: File = File(appContext.filesDir, "gguf_models").apply { mkdirs() }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val engineMutex = Mutex()
 
     private val llmEvents = MutableSharedFlow<LlamaHelper.LLMEvent>(
-        extraBufferCapacity = 128,
+        extraBufferCapacity = 256,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
 
@@ -87,9 +99,44 @@ class LocalGgufManager(context: Context) {
 
     private var activeDownloadJob: Job? = null
     private var loadedModelPath: String? = null
+    private val activePredictionRef = AtomicReference<ActivePrediction?>(null)
+    private val loadingSignalRef = AtomicReference<CompletableDeferred<Unit>?>(null)
 
     init {
         refreshInstalledModels()
+        // Persistent collector prevents race conditions between llamaHelper.predict() and Flow subscription
+        scope.launch {
+            llmEvents.collect { event ->
+                when (event) {
+                    is LlamaHelper.LLMEvent.Ongoing -> {
+                        val pred = activePredictionRef.get()
+                        if (pred != null) {
+                            pred.buffer.append(event.word)
+                            val cleaned = cleanLocalOutput(pred.buffer.toString())
+                            if (cleaned.isNotBlank()) {
+                                pred.onPartialText(cleaned)
+                            }
+                        }
+                    }
+                    is LlamaHelper.LLMEvent.Done -> {
+                        val pred = activePredictionRef.getAndSet(null)
+                        if (pred != null && !pred.deferred.isCompleted) {
+                            pred.deferred.complete(cleanLocalOutput(pred.buffer.toString()))
+                        }
+                    }
+                    is LlamaHelper.LLMEvent.Error -> {
+                        val err = IllegalStateException(event.message.ifBlank { "Local GGUF engine error." })
+                        loadingSignalRef.getAndSet(null)?.let { sig ->
+                            if (!sig.isCompleted) sig.completeExceptionally(err)
+                        }
+                        activePredictionRef.getAndSet(null)?.let { pred ->
+                            if (!pred.deferred.isCompleted) pred.deferred.completeExceptionally(err)
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        }
     }
 
     fun refreshInstalledModels() {
@@ -182,6 +229,11 @@ class LocalGgufManager(context: Context) {
                         }
                     }
 
+                    if (!isValidGgufBinary(partFile)) {
+                        partFile.delete()
+                        throw IllegalStateException("Downloaded file is not a valid GGUF binary (may require Hugging Face token).")
+                    }
+
                     if (finalFile.exists()) finalFile.delete()
                     if (!partFile.renameTo(finalFile)) {
                         partFile.copyTo(finalFile, overwrite = true)
@@ -223,6 +275,10 @@ class LocalGgufManager(context: Context) {
                     input.copyTo(output, bufferSize = 64 * 1024)
                 }
             } ?: throw IllegalStateException("Unable to read selected GGUF file.")
+            if (!isValidGgufBinary(dest)) {
+                dest.delete()
+                throw IllegalStateException("Selected file does not have a valid GGUF header.")
+            }
             refreshInstalledModels()
             LocalGgufFileInfo(
                 fileName = dest.name,
@@ -240,13 +296,22 @@ class LocalGgufManager(context: Context) {
         refreshInstalledModels()
     }
 
-    suspend fun ensureLoaded(modelPath: String, displayName: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun ensureLoaded(modelPath: String, displayName: String): Result<Unit> = engineMutex.withLock {
+        ensureLoadedLocked(modelPath, displayName)
+    }
+
+    private suspend fun ensureLoadedLocked(modelPath: String, displayName: String): Result<Unit> = withContext(Dispatchers.IO) {
         if (loadedModelPath == modelPath && _engineState.value is LocalEngineState.Ready) {
             return@withContext Result.success(Unit)
         }
         val file = File(modelPath)
         if (!file.exists() || file.length() <= 0L) {
             val err = "GGUF model file not found. Download or pick a .gguf file first."
+            _engineState.value = LocalEngineState.Error(err)
+            return@withContext Result.failure(IllegalStateException(err))
+        }
+        if (!isValidGgufBinary(file)) {
+            val err = "Model file '${file.name}' is corrupted or incomplete (missing GGUF header). Please delete and re-download."
             _engineState.value = LocalEngineState.Error(err)
             return@withContext Result.failure(IllegalStateException(err))
         }
@@ -258,10 +323,12 @@ class LocalGgufManager(context: Context) {
                 loadedModelPath = null
             }
             val loadedSignal = CompletableDeferred<Unit>()
+            loadingSignalRef.set(loadedSignal)
             llamaHelper.load(
                 path = modelPath,
                 contextLength = 2048
             ) { _ ->
+                loadingSignalRef.getAndSet(null)
                 if (!loadedSignal.isCompleted) {
                     loadedSignal.complete(Unit)
                 }
@@ -272,11 +339,15 @@ class LocalGgufManager(context: Context) {
             loadedModelPath = modelPath
             _engineState.value = LocalEngineState.Ready(displayName, modelPath)
         }.onFailure { err ->
+            loadingSignalRef.set(null)
             _engineState.value = LocalEngineState.Error(err.message ?: "Failed to load GGUF model.")
         }
     }
 
     fun unloadModel() {
+        activePredictionRef.getAndSet(null)?.let { pred ->
+            if (!pred.deferred.isCompleted) pred.deferred.cancel()
+        }
         runCatching { llamaHelper.release() }
         loadedModelPath = null
         _engineState.value = LocalEngineState.Idle
@@ -288,57 +359,63 @@ class LocalGgufManager(context: Context) {
         systemPrompt: String,
         userPrompt: String,
         onPartialText: (String) -> Unit
-    ): String = withContext(Dispatchers.IO) {
-        ensureLoaded(modelPath, modelName).getOrThrow()
+    ): String = engineMutex.withLock {
+        withContext(Dispatchers.IO) {
+            ensureLoadedLocked(modelPath, modelName).getOrThrow()
 
-        val chatMlPrompt = buildString {
-            append("<|im_start|>system\n")
-            append(systemPrompt.trim())
-            append("\n<|im_end|>\n")
-            append("<|im_start|>user\n")
-            append(userPrompt.trim())
-            append("\n<|im_end|>\n")
-            append("<|im_start|>assistant\n")
-        }
+            val chatMlPrompt = buildString {
+                append("<|im_start|>system\n")
+                append(systemPrompt.trim())
+                append("\n/no_think\n<|im_end|>\n")
+                append("<|im_start|>user\n")
+                append(userPrompt.trim())
+                append("\n<|im_end|>\n")
+                append("<|im_start|>assistant\n")
+            }
 
-        val doneSignal = CompletableDeferred<String>()
-        val buffer = StringBuilder()
+            val prediction = ActivePrediction(onPartialText = onPartialText)
+            activePredictionRef.set(prediction)
+            onPartialText("Generating offline reply on device...")
 
-        val collectorJob = scope.launch {
-            llmEvents.collect { event ->
-                when (event) {
-                    is LlamaHelper.LLMEvent.Ongoing -> {
-                        buffer.append(event.word)
-                        onPartialText(cleanLocalOutput(buffer.toString()))
-                    }
-                    is LlamaHelper.LLMEvent.Done -> {
-                        if (!doneSignal.isCompleted) {
-                            doneSignal.complete(cleanLocalOutput(buffer.toString()))
-                        }
-                    }
-                    is LlamaHelper.LLMEvent.Error -> {
-                        if (!doneSignal.isCompleted) {
-                            doneSignal.completeExceptionally(IllegalStateException(event.message))
-                        }
-                    }
-                    else -> Unit
+            try {
+                llamaHelper.predict(chatMlPrompt)
+                val finalOutput = withTimeout(120_000L) {
+                    prediction.deferred.await()
                 }
+                finalOutput.ifBlank {
+                    "Offline model ($modelName) finished with empty output. Try a shorter prompt or Qwen3-1.7B."
+                }
+            } catch (e: Exception) {
+                activePredictionRef.compareAndSet(prediction, null)
+                throw e
             }
         }
+    }
 
-        try {
-            llamaHelper.predict(chatMlPrompt)
-            withTimeout(90_000L) {
-                doneSignal.await()
-            }.ifBlank { "Offline GGUF completed without output." }
-        } finally {
-            collectorJob.cancel()
+    private fun isValidGgufBinary(file: File): Boolean {
+        if (!file.exists() || file.length() < 1024L) return false
+        return try {
+            val header = ByteArray(4)
+            FileInputStream(file).use { it.read(header) }
+            header[0] == 'G'.code.toByte() &&
+                header[1] == 'G'.code.toByte() &&
+                header[2] == 'U'.code.toByte() &&
+                header[3] == 'F'.code.toByte()
+        } catch (_: Exception) {
+            false
         }
     }
 
     private fun cleanLocalOutput(raw: String): String {
-        return raw
+        var cleaned = raw
+            .replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "")
+        val openThinkIdx = cleaned.indexOf("<think>", ignoreCase = true)
+        if (openThinkIdx >= 0) {
+            cleaned = cleaned.substring(0, openThinkIdx)
+        }
+        return cleaned
             .replace("<|im_end|>", "")
+            .replace("<|im_start|>", "")
             .replace("<|endoftext|>", "")
             .trim()
     }

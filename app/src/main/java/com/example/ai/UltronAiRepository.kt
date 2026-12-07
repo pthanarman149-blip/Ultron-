@@ -280,6 +280,21 @@ class UltronAiRepository(
         appendLine("For YouTube search, use [ACTION:OPEN_URL:https://www.youtube.com/results?search_query=<query>]. Never claim you lack permission when an action tag applies.")
     }
 
+    private fun buildCompactLocalSystemInstruction(
+        mood: WorkspaceMood,
+        persona: PersonaStyle,
+        memories: List<String>
+    ): String = buildString {
+        append("You are ULTRON AI on Android. ")
+        append(persona.promptTone).append(' ')
+        append(mood.directive).append(' ')
+        append("Reply concisely and helpfully in the user's language (English/Hinglish/Hindi). ")
+        if (memories.isNotEmpty()) {
+            append("Memory: ").append(memories.take(3).joinToString("; ")).append(". ")
+        }
+        append("If the user requests a phone action, append one tag at the end such as [ACTION:TOGGLE_TORCH_ON], [ACTION:TOGGLE_TORCH_OFF], [ACTION:OPEN_CAMERA], [ACTION:OPEN_APP:<name>], [ACTION:OPEN_WIFI_SETTINGS], [ACTION:VOLUME_UP], [ACTION:VOLUME_DOWN], or [ACTION:WEB_SEARCH:<query>].")
+    }
+
     private fun createChatModel(
         modelName: String,
         level: ThinkingLevel,
@@ -354,33 +369,75 @@ class UltronAiRepository(
             telemetrySummary = telemetrySummary
         )
 
+        val compactLocalInstruction = buildCompactLocalSystemInstruction(
+            mood = mood,
+            persona = persona,
+            memories = memories
+        )
+
+        val resolvedLocalModel = if (localGgufManager != null) {
+            val installed = localGgufManager.installedModels.value
+            val exact = if (activeLocalModelPath.isNotBlank() && java.io.File(activeLocalModelPath).exists()) {
+                activeLocalModelPath to activeLocalModelName.ifBlank { java.io.File(activeLocalModelPath).name }
+            } else {
+                val first = installed.firstOrNull()
+                if (first != null) first.absolutePath to first.fileName else null
+            }
+            exact
+        } else {
+            null
+        }
+
         if (attachedImage == null && intelligenceMode == IntelligenceMode.LOCAL_GGUF && localGgufManager != null) {
-            if (activeLocalModelPath.isBlank()) {
+            if (resolvedLocalModel == null) {
                 return ParsedAssistantReply(
-                    cleanText = "No offline GGUF model is loaded yet. Open Menu → GGUF & Offline AI to download Qwen3-4B / Qwen3-1.7B or pick a .gguf file.",
+                    cleanText = "No offline GGUF model is downloaded yet. Open Menu → GGUF & Offline AI to download Qwen3-1.7B / Qwen3-4B or pick a .gguf file.",
                     actionProposals = emptyList(),
                     providerLabel = "Offline GGUF"
                 )
             }
+            val (localPath, localName) = resolvedLocalModel
             val localReply = localGgufManager.generateReply(
-                modelPath = activeLocalModelPath,
-                modelName = activeLocalModelName.ifBlank { "Local GGUF" },
-                systemPrompt = systemInstruction,
+                modelPath = localPath,
+                modelName = localName,
+                systemPrompt = compactLocalInstruction,
                 userPrompt = userPrompt,
                 onPartialText = { partial -> onPartialText(stripActionTagForDisplay(partial)) }
             )
             return parseActionFromReply(
                 localReply,
-                providerLabel = "Offline GGUF (${activeLocalModelName.ifBlank { "Local" }})"
+                providerLabel = "Offline GGUF ($localName)"
             )
         }
 
         var enrichedUserPrompt = userPrompt
 
+        if (attachedImage != null && routerClient != null &&
+            (intelligenceMode == IntelligenceMode.GEMINI || intelligenceMode == IntelligenceMode.AUTO || !isFirebaseInitialized())
+        ) {
+            try {
+                val visionRes = routerClient.queryGoogleGeminiWithKey(systemInstruction, userPrompt, attachedImage)
+                if (visionRes != null) {
+                    onPartialText(stripActionTagForDisplay(visionRes.text))
+                    return parseActionFromReply(visionRes.text, providerLabel = visionRes.providerLabel)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isFirebaseInitialized()) throw e
+                Log.w(TAG, "User Gemini vision key failed, falling back to Firebase if ready", e)
+            }
+        }
+
         if (attachedImage == null && routerClient != null) {
+            val sysForProvider = if (intelligenceMode == IntelligenceMode.LLAMAFILE) {
+                compactLocalInstruction
+            } else {
+                systemInstruction
+            }
             val routed = tryRouteExternalProvider(
                 userPrompt = userPrompt,
-                systemInstruction = systemInstruction,
+                systemInstruction = sysForProvider,
                 intelligenceMode = intelligenceMode,
                 llamafileEndpoint = llamafileEndpoint,
                 huggingFaceModelId = huggingFaceModelId,
@@ -407,20 +464,20 @@ class UltronAiRepository(
         // In Auto mode, fall back to an already-downloaded local GGUF model on phone if no cloud API key answered
         if (attachedImage == null &&
             intelligenceMode == IntelligenceMode.AUTO &&
-            activeLocalModelPath.isNotBlank() &&
-            localGgufManager != null &&
-            java.io.File(activeLocalModelPath).exists()
+            resolvedLocalModel != null &&
+            localGgufManager != null
         ) {
+            val (localPath, localName) = resolvedLocalModel
             val localReply = localGgufManager.generateReply(
-                modelPath = activeLocalModelPath,
-                modelName = activeLocalModelName.ifBlank { "Local GGUF" },
-                systemPrompt = systemInstruction,
+                modelPath = localPath,
+                modelName = localName,
+                systemPrompt = compactLocalInstruction,
                 userPrompt = userPrompt,
                 onPartialText = { partial -> onPartialText(stripActionTagForDisplay(partial)) }
             )
             return parseActionFromReply(
                 localReply,
-                providerLabel = "Offline GGUF (${activeLocalModelName.ifBlank { "Local" }})"
+                providerLabel = "Offline GGUF ($localName)"
             )
         }
 
@@ -689,6 +746,59 @@ class UltronAiRepository(
             actionParam = actionParam,
             isCustom = true
         )
+    }
+
+    suspend fun querySwarmAgentReply(
+        roleDirective: String,
+        userPrompt: String,
+        mood: WorkspaceMood,
+        persona: PersonaStyle,
+        intelligenceMode: IntelligenceMode,
+        activeLocalModelPath: String,
+        activeLocalModelName: String,
+        llamafileEndpoint: String,
+        huggingFaceModelId: String
+    ): String {
+        val sys = "${persona.promptTone} ${mood.directive} $roleDirective Keep response crisp and high-signal (3-5 bullet points)."
+        if (intelligenceMode == IntelligenceMode.LOCAL_GGUF && localGgufManager != null) {
+            val targetPath = activeLocalModelPath.takeIf { it.isNotBlank() && java.io.File(it).exists() }
+                ?: localGgufManager.installedModels.value.firstOrNull()?.absolutePath
+                ?: throw AiSetupRequiredException("Download an Offline GGUF model or configure an API key for Drone Swarm.")
+            val targetName = activeLocalModelName.ifBlank { java.io.File(targetPath).name }
+            return localGgufManager.generateReply(
+                modelPath = targetPath,
+                modelName = targetName,
+                systemPrompt = sys,
+                userPrompt = userPrompt,
+                onPartialText = {}
+            )
+        }
+        if (routerClient != null) {
+            val routed = try {
+                tryRouteExternalProvider(
+                    userPrompt = userPrompt,
+                    systemInstruction = sys,
+                    intelligenceMode = intelligenceMode,
+                    llamafileEndpoint = llamafileEndpoint,
+                    huggingFaceModelId = huggingFaceModelId,
+                    router = routerClient
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isFirebaseInitialized()) throw e
+                null
+            }
+            if (routed != null) return routed.text
+        }
+        if (isFirebaseInitialized()) {
+            val model = createChatModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, sys)
+            return withTimeout(FALLBACK_TIMEOUT_MS) {
+                val res = model.generateContent(userPrompt)
+                res.text.orEmpty()
+            }.ifBlank { "Swarm agent returned no output." }
+        }
+        throw AiSetupRequiredException("Configure an API key (Gemini/Groq/OpenRouter) or Offline GGUF for Drone Swarm.")
     }
 
     private fun extractJsonObject(raw: String): String {
