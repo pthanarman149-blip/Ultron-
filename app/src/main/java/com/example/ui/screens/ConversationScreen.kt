@@ -100,6 +100,8 @@ fun ConversationScreen(
     onSpeakMessage: (String) -> Unit,
     onStopSpeaking: () -> Unit,
     onSaveArtifact: (String, String) -> Unit,
+    onOpenApiKeys: () -> Unit = {},
+    onOpenLocalModels: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -158,13 +160,17 @@ fun ConversationScreen(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Conversation",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onBackground
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${messages.size} message${if (messages.size == 1) "" else "s"} in session",
+                    text = "${messages.size} msg${if (messages.size == 1) "" else "s"} in session",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -182,17 +188,18 @@ fun ConversationScreen(
                         if (handsFreeEnabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
                         else MaterialTheme.colorScheme.outline
                     ),
-                    modifier = Modifier.padding(end = 4.dp)
+                    modifier = Modifier.padding(end = 2.dp)
                 ) {
                     Text(
-                        text = if (handsFreeEnabled) "Hands-Free ON" else "Hands-Free OFF",
+                        text = if (handsFreeEnabled) "HF ON" else "HF OFF",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (handsFreeEnabled) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                     )
                 }
                 IconButton(
@@ -255,7 +262,9 @@ fun ConversationScreen(
                             msg.text.lineSequence().firstOrNull()?.take(36) ?: "Ultron Output",
                             msg.text
                         )
-                    }
+                    },
+                    onOpenApiKeys = onOpenApiKeys,
+                    onOpenLocalModels = onOpenLocalModels
                 )
             }
 
@@ -447,7 +456,9 @@ private fun ConversationBubble(
     onSpeak: () -> Unit,
     onStopSpeaking: () -> Unit,
     onCopy: () -> Unit,
-    onSaveArtifact: () -> Unit
+    onSaveArtifact: () -> Unit,
+    onOpenApiKeys: () -> Unit,
+    onOpenLocalModels: () -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -576,6 +587,33 @@ private fun ConversationBubble(
                             },
                             style = MaterialTheme.typography.labelLarge
                         )
+                    }
+                }
+                if (message.requiresSetup) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onOpenApiKeys,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("chat_setup_api_keys_button")
+                        ) {
+                            Text("API Keys", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Button(
+                            onClick = onOpenLocalModels,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("chat_setup_offline_ai_button")
+                        ) {
+                            Text("Offline GGUF", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }

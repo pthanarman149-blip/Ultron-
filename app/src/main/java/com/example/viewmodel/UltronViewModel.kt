@@ -12,6 +12,7 @@ import android.provider.MediaStore
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AiSetupRequiredException
 import com.example.ai.GgufDownloadState
 import com.example.ai.LocalEngineState
 import com.example.ai.LocalGgufFileInfo
@@ -720,6 +721,17 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
                     kotlinx.coroutines.delay(400L)
                     voiceManager.startListening()
                 }
+            } catch (e: AiSetupRequiredException) {
+                Log.w(TAG, "AI engine setup required: ${e.message}")
+                updateAssistantMessage(assistantMsgId) { msg ->
+                    msg.copy(
+                        text = e.message ?: "Connect an API key or download an Offline GGUF model to begin.",
+                        providerLabel = "Setup Required",
+                        isStreaming = false,
+                        isError = false,
+                        requiresSetup = true
+                    )
+                }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Command timed out after fallback attempt", e)
                 updateAssistantMessage(assistantMsgId) { msg ->
@@ -735,7 +747,7 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
                 Log.e(TAG, "Failed to process AI command", e)
                 updateAssistantMessage(assistantMsgId) { msg ->
                     msg.copy(
-                        text = e.localizedMessage ?: "Failed to communicate with Gemini neural core.",
+                        text = e.localizedMessage ?: "Failed to communicate with AI engine.",
                         isStreaming = false,
                         isError = true
                     )

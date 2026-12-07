@@ -320,7 +320,9 @@ fun UltronAppRoot(
                                         onExecuteMessageAction = viewModel::executeMessageAction,
                                         onSpeakMessage = viewModel::speakMessage,
                                         onStopSpeaking = viewModel::stopSpeaking,
-                                        onSaveArtifact = viewModel::saveArtifact
+                                        onSaveArtifact = viewModel::saveArtifact,
+                                        onOpenApiKeys = { pushSubRoute(ROUTE_API_KEYS) },
+                                        onOpenLocalModels = { pushSubRoute(ROUTE_LOCAL_MODELS) }
                                     )
                                 }
 

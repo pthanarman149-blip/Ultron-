@@ -419,6 +419,47 @@ class ProviderRouterClient(private val vault: ApiKeyVault) {
         null
     }
 
+    fun hasConfiguredChatProvider(): Boolean {
+        val chatProviders = listOf(
+            ApiProvider.GOOGLE_GEMINI,
+            ApiProvider.GROQ,
+            ApiProvider.OPENROUTER,
+            ApiProvider.NVIDIA_NIM,
+            ApiProvider.MISTRAL,
+            ApiProvider.HUGGING_FACE,
+            ApiProvider.PERPLEXITY,
+            ApiProvider.MANUS
+        )
+        return chatProviders.any { vault.getKeyCount(it) > 0 }
+    }
+
+    suspend fun queryFirstAvailableConfigured(
+        systemPrompt: String,
+        userPrompt: String
+    ): ProviderChatResult? {
+        val attempts: List<suspend () -> ProviderChatResult?> = listOf(
+            { queryGoogleGeminiWithKey(systemPrompt, userPrompt) },
+            { queryOpenAiCompatible(ApiProvider.GROQ, systemPrompt, userPrompt) },
+            { queryOpenAiCompatible(ApiProvider.OPENROUTER, systemPrompt, userPrompt) },
+            { queryOpenAiCompatible(ApiProvider.NVIDIA_NIM, systemPrompt, userPrompt) },
+            { queryOpenAiCompatible(ApiProvider.MISTRAL, systemPrompt, userPrompt) },
+            { queryHuggingFace("Qwen/Qwen3-4B-Instruct-2507", systemPrompt, userPrompt) },
+            { queryPerplexity(systemPrompt, userPrompt) }
+        )
+        var lastError: Exception? = null
+        for (attempt in attempts) {
+            try {
+                val res = attempt()
+                if (res != null) return res
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                lastError = e
+            }
+        }
+        if (lastError != null) throw lastError
+        return null
+    }
+
     private fun extractErrorMessage(raw: String): String {
         return try {
             val json = JSONObject(raw)

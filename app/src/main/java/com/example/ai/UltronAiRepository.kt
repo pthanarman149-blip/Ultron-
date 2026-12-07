@@ -12,6 +12,7 @@ import com.example.model.ProtocolRoutine
 import com.example.model.SentryAuditReport
 import com.example.model.WorkspaceMood
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
@@ -50,6 +51,8 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "deadline exceeded"
 )
 
+class AiSetupRequiredException(message: String) : IllegalStateException(message)
+
 data class ParsedAssistantReply(
     val cleanText: String,
     val actionProposals: List<DeviceActionProposal>,
@@ -63,6 +66,15 @@ class UltronAiRepository(
     private val routerClient: ProviderRouterClient? = null,
     private val localGgufManager: LocalGgufManager? = null
 ) {
+
+    private fun isFirebaseInitialized(): Boolean {
+        return try {
+            FirebaseApp.getInstance()
+            true
+        } catch (_: IllegalStateException) {
+            false
+        }
+    }
 
     private val auditSchema = Schema.obj(
         properties = mapOf(
@@ -392,6 +404,34 @@ class UltronAiRepository(
             }
         }
 
+        // In Auto mode, fall back to an already-downloaded local GGUF model on phone if no cloud API key answered
+        if (attachedImage == null &&
+            intelligenceMode == IntelligenceMode.AUTO &&
+            activeLocalModelPath.isNotBlank() &&
+            localGgufManager != null &&
+            java.io.File(activeLocalModelPath).exists()
+        ) {
+            val localReply = localGgufManager.generateReply(
+                modelPath = activeLocalModelPath,
+                modelName = activeLocalModelName.ifBlank { "Local GGUF" },
+                systemPrompt = systemInstruction,
+                userPrompt = userPrompt,
+                onPartialText = { partial -> onPartialText(stripActionTagForDisplay(partial)) }
+            )
+            return parseActionFromReply(
+                localReply,
+                providerLabel = "Offline GGUF (${activeLocalModelName.ifBlank { "Local" }})"
+            )
+        }
+
+        if (!isFirebaseInitialized()) {
+            throw AiSetupRequiredException(
+                "No AI engine connected yet on this APK.\n\n" +
+                    "• Tap 'API Keys' below to paste a free Google Gemini, Groq, OpenRouter, or Hugging Face key.\n" +
+                    "• Or tap 'Offline GGUF AI' to download Qwen3-1.7B / Qwen3-4B and chat 100% offline with zero API keys."
+            )
+        }
+
         val primary by lazy {
             createChatModel(PRIMARY_MODEL, ThinkingLevel.LOW, systemInstruction)
         }
@@ -430,55 +470,93 @@ class UltronAiRepository(
         huggingFaceModelId: String,
         router: ProviderRouterClient
     ): ProviderChatResult? {
-        return try {
-            when (intelligenceMode) {
-                IntelligenceMode.LOCAL_GGUF -> null
-                IntelligenceMode.LLAMAFILE -> {
-                    router.queryLlamafile(llamafileEndpoint, systemInstruction, userPrompt)
-                }
-                IntelligenceMode.HUGGING_FACE -> {
-                    router.queryHuggingFace(huggingFaceModelId, systemInstruction, userPrompt)
-                }
-                IntelligenceMode.PERPLEXITY_RESEARCH -> {
-                    router.queryPerplexity(systemInstruction, userPrompt)
-                }
-                IntelligenceMode.MANUS_CODING -> {
-                    router.queryManusAgent(systemInstruction, userPrompt)
-                }
-                IntelligenceMode.GROQ_FAST -> {
-                    router.queryOpenAiCompatible(ApiProvider.GROQ, systemInstruction, userPrompt)
-                }
-                IntelligenceMode.EXTRA_PROVIDERS -> {
-                    router.queryOpenAiCompatible(ApiProvider.OPENROUTER, systemInstruction, userPrompt)
-                        ?: router.queryOpenAiCompatible(ApiProvider.NVIDIA_NIM, systemInstruction, userPrompt)
-                        ?: router.queryOpenAiCompatible(ApiProvider.MISTRAL, systemInstruction, userPrompt)
-                }
-                IntelligenceMode.GEMINI -> {
-                    router.queryGoogleGeminiWithKey(systemInstruction, userPrompt)
-                }
-                IntelligenceMode.AUTO -> {
-                    when {
-                        isResearchQuery(userPrompt) -> {
-                            router.queryPerplexity(systemInstruction, userPrompt)
-                                ?: router.queryGoogleGeminiWithKey(systemInstruction, userPrompt)
-                        }
-                        isCodingOrCreationQuery(userPrompt) -> {
-                            router.queryManusAgent(systemInstruction, userPrompt)
-                                ?: router.queryGoogleGeminiWithKey(systemInstruction, userPrompt)
-                        }
-                        else -> {
-                            router.queryGoogleGeminiWithKey(systemInstruction, userPrompt)
-                                ?: router.queryOpenAiCompatible(ApiProvider.GROQ, systemInstruction, userPrompt)
-                                ?: router.queryHuggingFace(huggingFaceModelId, systemInstruction, userPrompt)
-                        }
-                    }
+        return when (intelligenceMode) {
+            IntelligenceMode.LOCAL_GGUF -> null
+            IntelligenceMode.LLAMAFILE -> {
+                router.queryLlamafile(llamafileEndpoint, systemInstruction, userPrompt)
+                    ?: throw AiSetupRequiredException("Enter a valid Llamafile server URL in Menu → GGUF & Offline AI.")
+            }
+            IntelligenceMode.HUGGING_FACE -> {
+                router.queryHuggingFace(huggingFaceModelId, systemInstruction, userPrompt)
+                    ?: throw AiSetupRequiredException("Add your Hugging Face token in Settings → API Keys to use Hugging Face Cloud.")
+            }
+            IntelligenceMode.PERPLEXITY_RESEARCH -> {
+                router.queryPerplexity(systemInstruction, userPrompt)
+                    ?: throw AiSetupRequiredException("Add your Perplexity API key in Settings → API Keys to use Perplexity Research.")
+            }
+            IntelligenceMode.MANUS_CODING -> {
+                router.queryManusAgent(systemInstruction, userPrompt)
+                    ?: throw AiSetupRequiredException("Add your Manus API key in Settings → API Keys to use Manus Coding.")
+            }
+            IntelligenceMode.GROQ_FAST -> {
+                router.queryOpenAiCompatible(ApiProvider.GROQ, systemInstruction, userPrompt)
+                    ?: throw AiSetupRequiredException("Add your free Groq API key in Settings → API Keys to use Groq Fast.")
+            }
+            IntelligenceMode.EXTRA_PROVIDERS -> {
+                router.queryOpenAiCompatible(ApiProvider.OPENROUTER, systemInstruction, userPrompt)
+                    ?: router.queryOpenAiCompatible(ApiProvider.NVIDIA_NIM, systemInstruction, userPrompt)
+                    ?: router.queryOpenAiCompatible(ApiProvider.MISTRAL, systemInstruction, userPrompt)
+                    ?: throw AiSetupRequiredException("Add an OpenRouter, NVIDIA NIM, or Mistral key in Settings → API Keys.")
+            }
+            IntelligenceMode.GEMINI -> {
+                val userKeyReply = router.queryGoogleGeminiWithKey(systemInstruction, userPrompt)
+                if (userKeyReply != null) {
+                    userKeyReply
+                } else if (isFirebaseInitialized()) {
+                    null
+                } else {
+                    throw AiSetupRequiredException("Add your free Google Gemini API key in Settings → API Keys (or switch to Offline GGUF).")
                 }
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "External provider route failed; falling back to built-in Gemini", e)
-            null
+            IntelligenceMode.AUTO -> {
+                val orderedAttempts: List<suspend () -> ProviderChatResult?> = when {
+                    isResearchQuery(userPrompt) -> listOf(
+                        { router.queryPerplexity(systemInstruction, userPrompt) },
+                        { router.queryGoogleGeminiWithKey(systemInstruction, userPrompt) },
+                        { router.queryOpenAiCompatible(ApiProvider.GROQ, systemInstruction, userPrompt) },
+                        { router.queryOpenAiCompatible(ApiProvider.OPENROUTER, systemInstruction, userPrompt) },
+                        { router.queryHuggingFace(huggingFaceModelId, systemInstruction, userPrompt) },
+                        { router.queryOpenAiCompatible(ApiProvider.NVIDIA_NIM, systemInstruction, userPrompt) },
+                        { router.queryOpenAiCompatible(ApiProvider.MISTRAL, systemInstruction, userPrompt) }
+                    )
+                    isCodingOrCreationQuery(userPrompt) -> listOf(
+                        { router.queryManusAgent(systemInstruction, userPrompt) },
+                        { router.queryGoogleGeminiWithKey(systemInstruction, userPrompt) },
+                        { router.queryOpenAiCompatible(ApiProvider.GROQ, systemInstruction, userPrompt) },
+                        { router.queryOpenAiCompatible(ApiProvider.OPENROUTER, systemInstruction, userPrompt) },
+                        { router.queryOpenAiCompatible(ApiProvider.NVIDIA_NIM, systemInstruction, userPrompt) },
+                        { router.queryOpenAiCompatible(ApiProvider.MISTRAL, systemInstruction, userPrompt) },
+                        { router.queryHuggingFace(huggingFaceModelId, systemInstruction, userPrompt) }
+                    )
+                    else -> listOf(
+                        { router.queryGoogleGeminiWithKey(systemInstruction, userPrompt) },
+                        { router.queryOpenAiCompatible(ApiProvider.GROQ, systemInstruction, userPrompt) },
+                        { router.queryOpenAiCompatible(ApiProvider.OPENROUTER, systemInstruction, userPrompt) },
+                        { router.queryOpenAiCompatible(ApiProvider.NVIDIA_NIM, systemInstruction, userPrompt) },
+                        { router.queryOpenAiCompatible(ApiProvider.MISTRAL, systemInstruction, userPrompt) },
+                        { router.queryHuggingFace(huggingFaceModelId, systemInstruction, userPrompt) },
+                        { router.queryPerplexity(systemInstruction, userPrompt) },
+                        { router.queryManusAgent(systemInstruction, userPrompt) }
+                    )
+                }
+
+                var lastProviderError: Exception? = null
+                for (attempt in orderedAttempts) {
+                    try {
+                        val result = attempt()
+                        if (result != null) return result
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Provider attempt failed in AUTO mode; trying next configured provider", e)
+                        lastProviderError = e
+                    }
+                }
+                if (lastProviderError != null && !isFirebaseInitialized()) {
+                    throw lastProviderError
+                }
+                null
+            }
         }
     }
 
@@ -516,12 +594,19 @@ class UltronAiRepository(
             appendLine("Media Volume: ${telemetry.mediaVolumePercent}%")
         }
 
-        val jsonString = runWithFallback(primary = primaryAuditModel, fallback = fallbackAuditModel) { model ->
-            val buffer = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                buffer.append(chunk.text.orEmpty())
+        val jsonString = if (isFirebaseInitialized()) {
+            runWithFallback(primary = primaryAuditModel, fallback = fallbackAuditModel) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString()
             }
-            buffer.toString()
+        } else {
+            val sys = "You are Ultron Sentry. Return ONLY valid raw JSON (no markdown fences) with keys: riskLevel (NOMINAL|ELEVATED|ATTENTION), summary (string), findings (string array), recommendations (string array)."
+            val fallbackRes = routerClient?.queryFirstAvailableConfigured(sys, prompt)
+                ?: throw AiSetupRequiredException("Connect an API key (Gemini/Groq/OpenRouter) in Settings → API Keys to run AI Security Audits.")
+            extractJsonObject(fallbackRes.text)
         }
 
         if (jsonString.isBlank()) {
@@ -558,12 +643,19 @@ class UltronAiRepository(
 
     suspend fun generateCustomProtocol(goal: String): ProtocolRoutine {
         val prompt = "Create a practical Android workspace automation protocol for this user goal: \"$goal\""
-        val jsonString = runWithFallback(primary = primaryProtocolModel, fallback = fallbackProtocolModel) { model ->
-            val buffer = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                buffer.append(chunk.text.orEmpty())
+        val jsonString = if (isFirebaseInitialized()) {
+            runWithFallback(primary = primaryProtocolModel, fallback = fallbackProtocolModel) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString()
             }
-            buffer.toString()
+        } else {
+            val sys = "You are Ultron Workspace Architect. Return ONLY valid raw JSON (no markdown fences) with keys: title (string), description (string), moodId (focus|code|sentry|relax), steps (string array), actionType (SET_TIMER|SET_ALARM|OPEN_WIFI_SETTINGS|OPEN_BLUETOOTH_SETTINGS|OPEN_DISPLAY_SETTINGS|OPEN_SOUND_SETTINGS|TOGGLE_TORCH_ON|RUN_DIAGNOSTIC|NONE), actionParam (string or null)."
+            val fallbackRes = routerClient?.queryFirstAvailableConfigured(sys, prompt)
+                ?: throw AiSetupRequiredException("Connect an API key (Gemini/Groq/OpenRouter) in Settings → API Keys to generate custom protocols.")
+            extractJsonObject(fallbackRes.text)
         }
 
         if (jsonString.isBlank()) {
@@ -597,6 +689,12 @@ class UltronAiRepository(
             actionParam = actionParam,
             isCustom = true
         )
+    }
+
+    private fun extractJsonObject(raw: String): String {
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        return if (start >= 0 && end > start) raw.substring(start, end + 1) else raw.trim()
     }
 
     private fun stripActionTagForDisplay(text: String): String {

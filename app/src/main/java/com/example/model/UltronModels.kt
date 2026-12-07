@@ -213,7 +213,8 @@ data class ChatMessage(
     val chainedActions: List<DeviceActionProposal> = emptyList(),
     val providerLabel: String? = null,
     val isStreaming: Boolean = false,
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val requiresSetup: Boolean = false
 )
 
 data class ProtocolRoutine(
